@@ -187,8 +187,7 @@ class AgentConstitutionTests(unittest.TestCase):
                 "durable_external_write": 1,
                 "replace_contained": 2,
                 "durable_atomic_write": 1,
-                "ProjectTransaction.commit": 2,
-                "ProjectTransaction.recover": 1,
+                "ProjectTransaction.commit": 1,
             },
         }
         actual_calls = {}

@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import weakref
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, Iterator, cast
@@ -71,6 +72,20 @@ _REPARSE_POINT = 0x400
 _JOURNAL_TEMP_NAME = re.compile(r"\.journal\.json\.[a-z0-9_]{8}\.tmp")
 
 
+class ProjectRecoveryError(ValueError):
+    """Aggregated transaction-recovery failures, reported after best effort.
+
+    Recovery attempts every journal and every entry it safely can, quarantines
+    journals it could not fully roll back (evidence is preserved, never
+    deleted), and only then raises this error listing each failure. A repeat
+    ``recover()`` therefore does not raise forever for the same journal.
+    """
+
+    def __init__(self, errors: list[str]):
+        self.errors = tuple(errors)
+        super().__init__("project transaction recovery incomplete: " + "; ".join(self.errors))
+
+
 def _binary_fdopen(descriptor: int, mode: str) -> BinaryIO:
     """Open a descriptor as a binary stream with a precise static type."""
     return cast(BinaryIO, os.fdopen(descriptor, mode))
@@ -103,6 +118,11 @@ class ProjectLock:
             held = {}
             cls._thread_state.held = held
         return held
+
+    @classmethod
+    def _is_held(cls, project_dir: Path) -> bool:
+        """Return whether this thread already holds the project lock."""
+        return Path(project_dir).resolve(strict=False) in cls._held_locks()
 
     def __enter__(self) -> "ProjectLock":
         """Acquire the project lock and return it."""
@@ -937,6 +957,54 @@ class ProjectTransaction:
     """
 
     JOURNAL_SCHEMA_VERSION = "1.0"
+    _thread_state = threading.local()
+
+    @classmethod
+    def _active_transactions(cls) -> dict[Path, dict[int, weakref.ref]]:
+        active = getattr(cls._thread_state, "active", None)
+        if active is None:
+            active = {}
+            cls._thread_state.active = active
+        return active
+
+    def _register_active(self) -> None:
+        if self._id is not None:
+            key = self.project_dir.resolve(strict=False)
+            self._active_transactions().setdefault(key, {})[self._id] = weakref.ref(self)
+
+    def _unregister_active(self) -> None:
+        if self._id is None:
+            return
+        key = self.project_dir.resolve(strict=False)
+        active = self._active_transactions()
+        ids = active.get(key)
+        if ids is not None:
+            ids.pop(self._id, None)
+            if not ids:
+                del active[key]
+
+    @classmethod
+    def _active_transaction_ids(cls, project_dir: Path) -> set[int]:
+        """IDs of transactions this thread is genuinely still running.
+
+        An abandoned transaction object (lock released without ``__exit__``,
+        as crash-simulation tests do) is not live: its journal is exactly
+        the crash debris recovery exists to roll back.
+        """
+        key = Path(project_dir).resolve(strict=False)
+        registered = cls._active_transactions().get(key, {})
+        live = set()
+        for tid, reference in list(registered.items()):
+            transaction = reference()
+            if transaction is None or transaction._lock is None or transaction._dir is None:
+                registered.pop(tid, None)
+            else:
+                live.add(tid)
+        return live
+
+    @classmethod
+    def _has_active_transaction(cls, project_dir: Path) -> bool:
+        return bool(cls._active_transaction_ids(project_dir))
 
     def __init__(
         self,
@@ -954,17 +1022,29 @@ class ProjectTransaction:
         self._journal: list[dict] = []
         self._phase: str | None = None
         self._id: int | None = None
+        self._rollback_incomplete = False
 
     def __enter__(self) -> "ProjectTransaction":
-        """Start a transaction while holding the project lock."""
+        """Start a transaction while holding the project lock.
+
+        Any interrupted transaction left by an earlier process is rolled
+        back first, before this transaction allocates its journal, so a
+        later ``recover()`` can never undo work committed here. A nested
+        transaction (this thread already has one active for the project)
+        skips recovery: the outer transaction's journal is live state, not
+        crash debris, and the outer ``__enter__`` already recovered.
+        """
         self._lock = ProjectLock(self.project_dir, timeout=self.lock_timeout).__enter__()
         try:
+            if not self._has_active_transaction(self.project_dir):
+                self.recover(self.project_dir)
             base = contained_project_path(self.project_dir, "logs/transactions")
             base.mkdir(parents=True, exist_ok=True)
             self._id = _find_transaction_dir(base)
             transaction_dir = base / str(self._id)
             transaction_dir.mkdir(parents=True)
             self._dir = transaction_dir
+            self._register_active()
             self._phase = "staging"
             self._write_journal()
             return self
@@ -976,8 +1056,43 @@ class ProjectTransaction:
             except OSError:
                 pass
             finally:
+                self._unregister_active()
                 self._lock.__exit__(*error)
             raise
+
+    @staticmethod
+    def _is_protected_target(relative: str) -> bool:
+        """Return whether a path is engine-owned lock/recovery state."""
+        parts = [part.casefold() for part in PurePosixPath(relative).parts]
+        return bool(parts) and (
+            parts[0] == ".comic-sol.lock" or parts[:2] == ["logs", "transactions"]
+        )
+
+    def _validated_target(self, relative: str) -> tuple[str, Path, bool]:
+        """Canonicalize a transaction target and reject unsafe destinations.
+
+        Returns ``(relative, resolved, exists)``. Protected engine paths and
+        existing non-regular targets (directories, FIFOs, devices) are
+        refused at staging time, while the caller can still fix them,
+        instead of surfacing as a wedged rollback at commit/recovery time.
+        """
+        if Path(relative).is_absolute():
+            raise ValueError("transaction target requires a relative path")
+        resolved = contained_project_path(self.project_dir, relative)
+        if resolved.resolve() == self.project_dir.resolve():
+            raise ValueError(f"path '{relative}' resolves to the project root")
+        canonical = resolved.relative_to(self.project_dir.resolve()).as_posix()
+        if self._is_protected_target(canonical):
+            raise ValueError(f"path '{relative}' is protected engine state")
+        try:
+            metadata = resolved.lstat()
+        except FileNotFoundError:
+            return canonical, resolved, False
+        if not stat.S_ISREG(metadata.st_mode) or (
+            getattr(metadata, "st_file_attributes", 0) & _REPARSE_POINT
+        ):
+            raise ValueError(f"path '{relative}' must be a regular file")
+        return canonical, resolved, True
 
     def stage_bytes(self, relative: str, payload: bytes) -> None:
         """Back up old destination (if any) and store staged payload under the
@@ -985,25 +1100,19 @@ class ProjectTransaction:
         if self._dir is None:
             raise RuntimeError("transaction not started")
         path = Path(relative)
-        if path.is_absolute():
-            raise ValueError("stage_bytes requires a relative path")
         # Reject traversal and use one canonical path for validation and publication.
-        resolved = contained_project_path(self.project_dir, relative)
-        if resolved.resolve() == self.project_dir.resolve():
-            raise ValueError(f"path '{relative}' resolves to the project root")
-        relative = resolved.relative_to(self.project_dir.resolve()).as_posix()
+        relative, _resolved, exists = self._validated_target(relative)
         if any(
             entry.get("operation") == "append" and entry.get("path") == relative
             for entry in self._journal
         ):
             raise ValueError("cannot mix append and replacement for one path")
-        dest = resolved
         index = len(self._journal) + 1
         backup_name = f"backup-{index:03d}-{path.name}"
         staged_name = f"staged-{index:03d}-{path.name}"
         backup_path = self._dir / backup_name
         staged_path = self._dir / staged_name
-        if dest.is_file():
+        if exists:
             durable_atomic_write(
                 backup_path,
                 read_contained_bytes(self.project_dir, relative),
@@ -1011,7 +1120,7 @@ class ProjectTransaction:
         durable_atomic_write(staged_path, payload)
         entry = {
             "path": relative,
-            "backup": (f"logs/transactions/{self._id}/{backup_name}" if dest.is_file() else None),
+            "backup": (f"logs/transactions/{self._id}/{backup_name}" if exists else None),
             "staged": f"logs/transactions/{self._id}/{staged_name}",
         }
         self._journal.append(entry)
@@ -1067,13 +1176,7 @@ class ProjectTransaction:
             raise RuntimeError("transaction not started")
         if not isinstance(payload, bytes):
             raise TypeError("append_bytes payload must be bytes")
-        path = Path(relative)
-        if path.is_absolute():
-            raise ValueError("append_bytes requires a relative path")
-        resolved = contained_project_path(self.project_dir, relative)
-        if resolved.resolve() == self.project_dir.resolve():
-            raise ValueError(f"path '{relative}' resolves to the project root")
-        relative = resolved.relative_to(self.project_dir.resolve()).as_posix()
+        relative, _resolved, exists = self._validated_target(relative)
         existing = next(
             (
                 entry
@@ -1089,7 +1192,6 @@ class ProjectTransaction:
             return
         if any(entry.get("path") == relative for entry in self._journal):
             raise ValueError("cannot mix append and replacement for one path")
-        exists = resolved.is_file()
         original_size = 0
         repair_size = 0
         append_payload = payload
@@ -1120,6 +1222,14 @@ class ProjectTransaction:
     def _apply_append(self, entry: dict) -> None:
         """Apply one journalled append and persist its bytes."""
         destination = contained_project_path(self.project_dir, entry["path"])
+        try:
+            metadata = destination.lstat()
+        except FileNotFoundError:
+            metadata = None
+        if metadata is not None and not stat.S_ISREG(metadata.st_mode):
+            raise ValueError(f"path '{entry['path']}' must be a regular file")
+        if metadata is not None and metadata.st_size < entry["repair_size"]:
+            raise ValueError("append journal refers to a missing log prefix")
         destination.parent.mkdir(parents=True, exist_ok=True)
         payload = base64.b64decode(entry["payload"], validate=True)
         with open_contained(
@@ -1139,6 +1249,16 @@ class ProjectTransaction:
         """Restore one append target to its exact pre-transaction bytes."""
         destination = contained_project_path(self.project_dir, entry["path"])
         if entry["original_exists"]:
+            try:
+                metadata = destination.lstat()
+            except FileNotFoundError as error:
+                raise ValueError(
+                    "append journal target is missing; refusing to recreate it"
+                ) from error
+            if not stat.S_ISREG(metadata.st_mode):
+                raise ValueError(f"path '{entry['path']}' must be a regular file")
+            if metadata.st_size < entry["repair_size"]:
+                raise ValueError("append journal refers to a missing log prefix")
             original_tail = base64.b64decode(entry.get("original_tail", ""), validate=True)
             with open_contained(
                 self.project_dir,
@@ -1157,6 +1277,126 @@ class ProjectTransaction:
         if destination.parent.is_dir():
             fsync_directory(destination.parent)
 
+    @classmethod
+    def _validate_journal_entry(cls, entry: object, tid: int) -> dict:
+        """Schema-validate one journal entry before recovery acts on it.
+
+        Port of the Rust recovery guards: protected targets are refused,
+        ``backup``/``staged`` must be ``backup-*``/``staged-*`` files inside
+        this transaction's own directory, and append sizes must be
+        non-negative integers consistent with the recorded tail. A journal
+        that fails validation is never partially acted on.
+        """
+        if not isinstance(entry, dict):
+            raise ValueError("journal entry is not an object")
+        operation = entry.get("operation")
+        if operation not in (None, "append"):
+            raise ValueError(f"journal entry has unknown operation {operation!r}")
+        path = entry.get("path")
+        if not isinstance(path, str):
+            raise ValueError("journal entry path is not a string")
+        # One canonical lexical spelling; rejects absolute/traversal/alias
+        # forms that contained_project_path would otherwise normalize away.
+        normalized_project_relative_path(path)
+        if cls._is_protected_target(path):
+            raise ValueError(f"recovery target '{path}' is protected engine state")
+        if operation == "append":
+            cls._validate_append_entry(entry)
+        else:
+            cls._validate_replace_entry(entry, tid)
+        return entry
+
+    @staticmethod
+    def _validate_append_entry(entry: dict) -> None:
+        original_exists = entry.get("original_exists")
+        if not isinstance(original_exists, bool):
+            raise ValueError("append journal original_exists is not a boolean")
+        sizes = {}
+        for field in ("original_size", "repair_size"):
+            value = entry.get(field)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValueError(f"append journal {field} is not a non-negative integer")
+            sizes[field] = value
+        tail_text = entry.get("original_tail", "")
+        payload_text = entry.get("payload", "")
+        if not isinstance(tail_text, str) or not isinstance(payload_text, str):
+            raise ValueError("append journal tail/payload is not a string")
+        try:
+            tail = base64.b64decode(tail_text, validate=True)
+            base64.b64decode(payload_text, validate=True)
+        except ValueError as error:
+            raise ValueError("append journal tail/payload is not valid base64") from error
+        if original_exists:
+            if sizes["original_size"] - sizes["repair_size"] != len(tail):
+                raise ValueError("append journal sizes do not match the recorded tail")
+        elif sizes["original_size"] or sizes["repair_size"] or tail:
+            raise ValueError("append journal for a new file must record empty original state")
+
+    @staticmethod
+    def _is_transaction_member(value: str, tid: int, prefix: str) -> bool:
+        parts = PurePosixPath(value).parts
+        return (
+            len(parts) == 4
+            and parts[0].casefold() == "logs"
+            and parts[1].casefold() == "transactions"
+            and parts[2] == str(tid)
+            and parts[3].startswith(prefix)
+            and normalized_project_relative_path(value) == value
+        )
+
+    @classmethod
+    def _validate_replace_entry(cls, entry: dict, tid: int) -> None:
+        for field, prefix in (("backup", "backup-"), ("staged", "staged-")):
+            value = entry.get(field)
+            if value is None:
+                if field == "staged":
+                    raise ValueError("journal entry is missing its staged path")
+                continue
+            if not isinstance(value, str):
+                raise ValueError(f"journal entry {field} is not a string")
+            if not cls._is_transaction_member(value, tid, prefix):
+                raise ValueError(f"recovery {field} '{value}' is outside its transaction directory")
+
+    def _rollback_entry(self, entry: dict) -> None:
+        """Roll back one validated journal entry (replace or append)."""
+        if entry.get("operation") == "append":
+            self._rollback_append(entry)
+            return
+        dest = contained_project_path(self.project_dir, entry["path"])
+        try:
+            metadata = dest.lstat()
+        except FileNotFoundError:
+            metadata = None
+        if metadata is not None and not stat.S_ISREG(metadata.st_mode):
+            raise ValueError(f"path '{entry['path']}' must be a regular file")
+        backup_path = entry.get("backup")
+        if backup_path:
+            backup = contained_project_path(self.project_dir, backup_path)
+            try:
+                backup_metadata = backup.lstat()
+            except FileNotFoundError:
+                # Already restored by an earlier rollback attempt that
+                # crashed before journal cleanup; nothing left to restore.
+                return
+            if not stat.S_ISREG(backup_metadata.st_mode):
+                raise ValueError(f"recovery backup '{backup_path}' is not a regular file")
+            replace_contained(self.project_dir, backup_path, entry["path"])
+            fsync_directory(dest.parent)
+        elif metadata is not None:
+            remove_contained(self.project_dir, entry["path"])
+            if dest.parent.is_dir():
+                fsync_directory(dest.parent)
+
+    def _rollback_published(self, published: list[dict]) -> list[str]:
+        """Best-effort rollback of published entries, newest first."""
+        errors: list[str] = []
+        for entry in reversed(published):
+            try:
+                self._rollback_entry(entry)
+            except Exception as error:
+                errors.append(f"{entry.get('path')}: {error}")
+        return errors
+
     def commit(self) -> None:
         """Durably write the canonical journal, then atomically replace each
         target. On any replace failure, restore backups in reverse order."""
@@ -1166,12 +1406,13 @@ class ProjectTransaction:
             raise RuntimeError("transaction already committed or rolling back")
         self._phase = "publishing"
         self._write_journal()
-        published: list[tuple[Path, dict]] = []
+        published: list[dict] = []
         try:
             for entry in self._journal:
+                # Record before publishing so a failure part-way through an
+                # entry (including its directory fsync) still rolls it back.
+                published.append(entry)
                 if entry.get("operation") == "append":
-                    dest = contained_project_path(self.project_dir, entry["path"])
-                    published.append((dest, entry))
                     self._apply_append(entry)
                     continue
                 dest = contained_project_path(self.project_dir, entry["path"])
@@ -1181,29 +1422,23 @@ class ProjectTransaction:
                     os.replace(staged, dest)
                 else:
                     replace_contained(self.project_dir, entry["staged"], entry["path"])
-                published.append((dest, entry))
                 fsync_directory(dest.parent)
             self._phase = "committed"
             self._write_journal()
             self._cleanup()
-        except BaseException:
-            for dest, entry in reversed(published):
-                if entry.get("operation") == "append":
-                    self._rollback_append(entry)
-                    continue
-                if entry.get("backup"):
-                    backup = contained_project_path(self.project_dir, entry["backup"])
-                    if backup.is_file():
-                        if os.name == "nt" or not _HAS_NOFOLLOW:
-                            os.replace(backup, dest)
-                        else:
-                            replace_contained(self.project_dir, entry["backup"], entry["path"])
-                        fsync_directory(dest.parent)
-                else:
-                    try:
-                        remove_contained(self.project_dir, entry["path"])
-                    except OSError:
-                        pass
+        except BaseException as publish_error:
+            # Best-effort per entry: one failing rollback must not abandon
+            # the remaining entries or destroy the journal/backups that a
+            # later recover() needs to finish the job.
+            rollback_errors = self._rollback_published(published)
+            if rollback_errors:
+                self._rollback_incomplete = True
+                self._phase = "publishing"
+                try:
+                    self._write_journal()
+                except Exception as error:
+                    rollback_errors.append(f"journal rewrite failed: {error}")
+                raise ProjectRecoveryError(rollback_errors) from publish_error
             self._phase = "rolled_back"
             self._write_journal()
             raise
@@ -1246,18 +1481,24 @@ class ProjectTransaction:
             pass
         fsync_directory(parent)
         self._dir = None
+        self._unregister_active()
 
     def __exit__(self, exc_type, exc, traceback) -> None:
         """Commit or roll back the transaction on context exit."""
         try:
             if exc_type is None and self._phase == "staging":
                 self.commit()
-            elif exc_type is not None and self._phase in ("staging", "publishing"):
+            elif (
+                exc_type is not None
+                and self._phase in ("staging", "publishing")
+                and not self._rollback_incomplete
+            ):
                 self._phase = "rolled_back"
                 self._write_journal()
-            if self._phase in ("committed", "rolled_back"):
+            if self._phase in ("committed", "rolled_back") and not self._rollback_incomplete:
                 self._cleanup()
         finally:
+            self._unregister_active()
             lock = self._lock
             self._lock = None
             if lock is not None:
@@ -1265,115 +1506,200 @@ class ProjectTransaction:
 
     @staticmethod
     def recover(project_dir: Path) -> None:
-        """Roll back incomplete journals while holding the project lock."""
+        """Roll back incomplete journals while holding the project lock.
+
+        Journals roll back newest-first, so each rollback restores the state
+        the next-older journal captured. Every journal is schema-validated
+        before any of its entries is acted on; a journal that is corrupt,
+        malformed, crafted, or only partially rolled back is quarantined
+        (``journal.json`` renamed to ``journal.quarantined*.json``, backups
+        preserved) and reported through one aggregated
+        :class:`ProjectRecoveryError` after all other journals have been
+        attempted. Quarantine is what keeps a bad journal from wedging the
+        project forever while never deleting the evidence: renaming the
+        quarantined file back to ``journal.json`` re-arms recovery manually.
+        """
         project_dir = Path(project_dir)
+        if not project_dir.is_dir():
+            return
         base = contained_project_path(project_dir, "logs/transactions")
         if not base.is_dir():
             return
+        errors: list[str] = []
+        # Only a caller already holding the lock can have a live transaction
+        # in this thread; capture that before acquiring the lock ourselves.
+        lock_held_before = ProjectLock._is_held(project_dir)
         with ProjectLock(project_dir):
-            ids: list[int] = []
-            for entry in base.iterdir():
+            active = (
+                ProjectTransaction._active_transaction_ids(project_dir)
+                if lock_held_before
+                else set()
+            )
+            for tid in ProjectTransaction._transaction_ids(base):
+                if tid in active:
+                    # Live journal of a transaction this thread is running;
+                    # it is not crash debris.
+                    continue
+                errors.extend(ProjectTransaction._recover_journal_dir(project_dir, base, tid))
+        if errors:
+            raise ProjectRecoveryError(errors)
+
+    @staticmethod
+    def _transaction_ids(base: Path) -> list[int]:
+        """Canonical numeric transaction IDs, newest first."""
+        try:
+            children = list(base.iterdir())
+        except OSError as error:
+            raise ProjectRecoveryError([f"cannot list transaction journals: {error}"]) from error
+        ids = [
+            int(entry.name)
+            for entry in children
+            if entry.name.isascii()
+            and entry.name.isdigit()
+            and len(entry.name) <= 19
+            and str(int(entry.name)) == entry.name
+            and int(entry.name) > 0
+        ]
+        return sorted(ids, reverse=True)
+
+    @staticmethod
+    def _recover_journal_dir(project_dir: Path, base: Path, tid: int) -> list[str]:
+        """Recover one transaction directory, quarantining on failure."""
+        tx_dir = base / str(tid)
+        journal_path = tx_dir / "journal.json"
+        try:
+            metadata = tx_dir.lstat()
+        except OSError:
+            return []
+        if (
+            not stat.S_ISDIR(metadata.st_mode)
+            or stat.S_ISLNK(metadata.st_mode)
+            or getattr(metadata, "st_file_attributes", 0) & _REPARSE_POINT
+        ):
+            if journal_path.exists():
+                return [
+                    f"transaction {tid}: journal directory is not a "
+                    "regular directory; refusing to act on it"
+                ]
+            return []
+        if not journal_path.is_file():
+            ProjectTransaction._discard_unpublished(tx_dir, base)
+            return []
+        errors = ProjectTransaction._recover_one(project_dir, tx_dir, tid)
+        if errors:
+            # Quarantine in place: evidence and backups stay, the journal
+            # stops being retried on every later call.
+            quarantine_error = ProjectTransaction._quarantine_journal(project_dir, tx_dir, tid)
+            if quarantine_error is not None:
+                errors.append(quarantine_error)
+        return errors
+
+    @staticmethod
+    def _quarantine_journal(project_dir: Path, tx_dir: Path, tid: int) -> str | None:
+        try:
+            quarantine = tx_dir / "journal.quarantined.json"
+            suffix = 2
+            while quarantine.exists():
+                quarantine = tx_dir / f"journal.quarantined-{suffix}.json"
+                suffix += 1
+            replace_contained(
+                project_dir,
+                f"logs/transactions/{tid}/journal.json",
+                f"logs/transactions/{tid}/{quarantine.name}",
+            )
+            fsync_directory(tx_dir)
+        except OSError as error:
+            return f"transaction {tid}: could not quarantine journal: {error}"
+        return None
+
+    @staticmethod
+    def _discard_unpublished(tx_dir: Path, base: Path) -> None:
+        """Remove a journal-less transaction dir holding only journal temps."""
+        try:
+            all_children_are_temps = True
+            for child in tx_dir.iterdir():
+                if not _is_journal_temp_file(child):
+                    all_children_are_temps = False
+                    break
+        except OSError:
+            return
+        if not all_children_are_temps:
+            return
+        removed = False
+        try:
+            for child in tx_dir.iterdir():
+                if not _is_journal_temp_file(child):
+                    break
+                child.unlink()
+            else:
+                tx_dir.rmdir()
+                removed = True
+        except OSError:
+            return
+        if removed:
+            fsync_directory(base)
+
+    @staticmethod
+    def _load_journal(tx_dir: Path, tid: int) -> tuple[dict | None, list[str]]:
+        """Load and shape-check one journal document."""
+        try:
+            journal = loads_bounded_json(
+                read_bytes_nofollow(tx_dir / "journal.json", max_bytes=MAX_JSON_BYTES),
+                source="journal.json",
+            )
+        except (json.JSONDecodeError, OSError, ValueError) as error:
+            return None, [f"transaction {tid}: journal is unreadable or corrupt: {error}"]
+        if not isinstance(journal, dict):
+            return None, [f"transaction {tid}: journal is not an object"]
+        version = journal.get("schema_version")
+        if version is not None and version != ProjectTransaction.JOURNAL_SCHEMA_VERSION:
+            return None, [f"transaction {tid}: unsupported journal schema_version {version!r}"]
+        if journal.get("phase") not in ("staging", "publishing", "rolled_back", "committed"):
+            return None, [f"transaction {tid}: journal has unknown phase {journal.get('phase')!r}"]
+        if not isinstance(journal.get("targets"), list):
+            return None, [f"transaction {tid}: journal targets is not a list"]
+        return journal, []
+
+    @staticmethod
+    def _cleanup_transaction_dir(tx_dir: Path) -> None:
+        for child in tx_dir.iterdir():
+            try:
+                child.unlink()
+            except OSError:
+                pass
+        try:
+            tx_dir.rmdir()
+        except OSError:
+            pass
+        fsync_directory(tx_dir.parent)
+
+    @staticmethod
+    def _recover_one(project_dir: Path, tx_dir: Path, tid: int) -> list[str]:
+        """Roll back one journal; return its failures instead of raising.
+
+        Schema validation of the whole journal happens before any entry is
+        acted on, so a crafted or malformed journal changes nothing. Runtime
+        failures are isolated per entry so the remaining entries still roll
+        back.
+        """
+        journal, errors = ProjectTransaction._load_journal(tx_dir, tid)
+        if journal is None:
+            return errors
+        if journal["phase"] != "committed":
+            try:
+                entries = [
+                    ProjectTransaction._validate_journal_entry(entry, tid)
+                    for entry in journal["targets"]
+                ]
+            except ValueError as error:
+                return [f"transaction {tid}: invalid journal: {error}"]
+            recovery = ProjectTransaction(project_dir, "recovery")
+            for entry in reversed(entries):
                 try:
-                    ids.append(int(entry.name))
-                except (ValueError, OSError):
-                    continue
-            for tid in sorted(ids):
-                tx_dir = base / str(tid)
-                journal_path = tx_dir / "journal.json"
-                if not journal_path.is_file():
-                    try:
-                        metadata = tx_dir.lstat()
-                    except OSError:
-                        continue
-                    if (
-                        not stat.S_ISDIR(metadata.st_mode)
-                        or stat.S_ISLNK(metadata.st_mode)
-                        or getattr(metadata, "st_file_attributes", 0) & _REPARSE_POINT
-                    ):
-                        continue
-                    try:
-                        all_children_are_temps = True
-                        for child in tx_dir.iterdir():
-                            if not _is_journal_temp_file(child):
-                                all_children_are_temps = False
-                                break
-                    except OSError:
-                        continue
-                    if not all_children_are_temps:
-                        continue
-                    removed = False
-                    try:
-                        for child in tx_dir.iterdir():
-                            if not _is_journal_temp_file(child):
-                                break
-                            child.unlink()
-                        else:
-                            tx_dir.rmdir()
-                            removed = True
-                    except OSError:
-                        continue
-                    if removed:
-                        fsync_directory(base)
-                    continue
-                try:
-                    journal = loads_bounded_json(
-                        read_bytes_nofollow(journal_path, max_bytes=MAX_JSON_BYTES),
-                        source="journal.json",
-                    )
-                except (json.JSONDecodeError, OSError, ValueError):
-                    continue
-                if not isinstance(journal, dict):
-                    continue
-                phase = journal.get("phase")
-                targets = journal.get("targets")
-                if not isinstance(targets, list):
-                    continue
-                if phase in ("staging", "publishing", "rolled_back"):
-                    # Write entries carry only path/backup/staged; only append
-                    # entries set "operation". An unknown operation value means
-                    # the journal did not come from this engine, so recovery
-                    # must not act on it. Path safety itself stays with
-                    # contained_project_path during the rollback below.
-                    valid = True
-                    for entry in targets:
-                        if not isinstance(entry, dict):
-                            valid = False
-                            break
-                        if not isinstance(entry.get("path"), str):
-                            valid = False
-                            break
-                        if entry.get("operation") not in (None, "append"):
-                            valid = False
-                            break
-                    if not valid:
-                        continue
-                    for entry in reversed(targets):
-                        if entry.get("operation") == "append":
-                            ProjectTransaction(project_dir, "recovery")._rollback_append(entry)
-                            continue
-                        dest = contained_project_path(project_dir, entry["path"])
-                        backup_path = entry.get("backup")
-                        if backup_path:
-                            backup = contained_project_path(project_dir, backup_path)
-                            if backup.is_file():
-                                if os.name == "nt" or not _HAS_NOFOLLOW:
-                                    os.replace(backup, dest)
-                                else:
-                                    replace_contained(project_dir, backup_path, entry["path"])
-                                fsync_directory(dest.parent)
-                        else:
-                            try:
-                                remove_contained(project_dir, entry["path"])
-                                fsync_directory(dest.parent)
-                            except OSError:
-                                pass
-                for child in tx_dir.iterdir():
-                    try:
-                        child.unlink()
-                    except OSError:
-                        pass
-                try:
-                    tx_dir.rmdir()
-                except OSError:
-                    pass
-                fsync_directory(base)
+                    recovery._rollback_entry(entry)
+                except Exception as error:
+                    errors.append(f"transaction {tid} target {entry['path']}: {error}")
+            if errors:
+                return errors
+        ProjectTransaction._cleanup_transaction_dir(tx_dir)
+        return []

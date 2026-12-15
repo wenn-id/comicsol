@@ -135,7 +135,15 @@ def _regular_zip_info(name: str) -> zipfile.ZipInfo:
 
 
 def _is_excluded_project_path(relative: str) -> bool:
-    return relative == ".comic-sol.lock" or relative.startswith("logs/transactions/")
+    # Engine-owned lock/recovery state. Case-insensitive because the same
+    # archive may be imported on case-insensitive filesystems, where
+    # ``Logs/Transactions/...`` would land in the real recovery directory.
+    folded = relative.casefold()
+    return (
+        folded == ".comic-sol.lock"
+        or folded == "logs/transactions"
+        or folded.startswith("logs/transactions/")
+    )
 
 
 def _iter_project_entries(project_dir: Path) -> Iterator[tuple[str, os.stat_result]]:
@@ -766,6 +774,12 @@ def _stream_member_digest(bundle: zipfile.ZipFile, info: zipfile.ZipInfo) -> str
     return digest.hexdigest()
 
 
+def _reject_protected_members(project_names: set[str]) -> None:
+    for name in sorted(project_names):
+        if _is_excluded_project_path(name[len(PROJECT_MEMBER_PREFIX) :]):
+            raise HandoffArchiveError("archive contains internal project lock or recovery data")
+
+
 def _verify_open_archive(bundle: zipfile.ZipFile) -> _VerifiedArchive:
     members = _pre_scan(bundle)
     metadata = _canonical_json_member(
@@ -780,6 +794,11 @@ def _verify_open_archive(bundle: zipfile.ZipFile) -> _VerifiedArchive:
         label="checksum manifest",
     )
     project_names = {name for name in members if name.startswith(PROJECT_MEMBER_PREFIX)}
+    # Checksums are attacker-computable, so they cannot vouch for engine
+    # state: a crafted journal member would otherwise be imported and then
+    # acted on by the next status/recover call. Legitimate exports already
+    # exclude these paths, so rejecting them breaks no valid archive.
+    _reject_protected_members(project_names)
     checksums = _validate_checksum_manifest(checksum_manifest, project_names)
     if PROJECT_MEMBER_PREFIX + "project.json" not in project_names:
         raise HandoffArchiveError("archive project manifest is missing")
@@ -902,6 +921,8 @@ def _extract_member(
 ) -> None:
     relative = info.filename[len(PROJECT_MEMBER_PREFIX) :]
     normalized_project_relative_path(relative)
+    if _is_excluded_project_path(relative):
+        raise HandoffArchiveError("archive contains internal project lock or recovery data")
     _ensure_extraction_parents(staging, relative)
     digest = hashlib.sha256()
     size = 0
