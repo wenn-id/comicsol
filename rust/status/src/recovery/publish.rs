@@ -73,15 +73,15 @@ fn write_journal(tx: &File, operation: &str, phase: &str, targets: &[Value]) -> 
         "operation":operation,"phase":phase,"schema_version":contract::JOURNAL_SCHEMA_VERSION,
         "targets":targets,
     }));
-    if bytes.len() > contract::MAX_JSON_BYTES {
+    if bytes.len() > contract::MAX_JOURNAL_BYTES {
         return Err(Error::limit(format!(
             "the file size limit of {} bytes",
-            contract::MAX_JSON_BYTES
+            contract::MAX_JOURNAL_BYTES
         )));
     }
     // Recovery must be able to read every journal the writer publishes.
     let document = std::str::from_utf8(&bytes).expect("canonical JSON is UTF-8");
-    manifest::parse_document(document, JOURNAL)?;
+    manifest::parse_journal_document(document)?;
     let mut temp = write_new(tx, JOURNAL_TEMP)?;
     temp.write_all(&bytes)?;
     temp.sync_all()?;

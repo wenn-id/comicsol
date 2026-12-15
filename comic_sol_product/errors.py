@@ -333,6 +333,23 @@ def classify_exception(
     prefix; classification itself never re-emits that text.
     """
     raw = str(error).lower()[:240]
+    # A typed resource-limit failure keeps CS-SEC-002 through aggregation
+    # and boundary wrapping (e.g. journal recovery inside guarded export):
+    # inspect the exception chain and any aggregated limit_errors.
+    seen: set[int] = set()
+    pending: list[BaseException | None] = [error]
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        # Only recovery-aggregated limits (limit_errors) override the
+        # wrapping boundary; a limit error an owning boundary already
+        # classified (e.g. handoff archive) keeps that boundary's code.
+        if getattr(current, "limit_errors", None):
+            return ClassifiedError(ERROR_DEFINITIONS["CS-SEC-002"])
+        pending.append(current.__cause__)
+        pending.append(current.__context__)
     boundary_code = _BOUNDARY_TYPE_NAMES.get(type(error).__name__)
     if boundary_code is None:
         for prefix, code in _BOUNDARY_MESSAGE_PREFIXES:

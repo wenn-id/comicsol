@@ -47,6 +47,16 @@ MAX_JOURNAL_ENTRIES = 65536
 # digits. Allocation and recovery share this one definition so an allocated
 # journal can never be one recovery silently ignores.
 MAX_TRANSACTION_ID = 10**19 - 1
+# Existing journals from previous writers may carry larger IDs: base Python
+# allocated without a cap and native Rust allocates u64. Recovery recognises
+# canonical IDs up to the u64 maximum so such a journal is never silently
+# skipped; new allocations still stop at MAX_TRANSACTION_ID.
+MAX_EXISTING_TRANSACTION_ID = 2**64 - 1
+# Marker dropped into a quarantined transaction directory when a later
+# transaction starts (writes resume). Its presence disables blind replay:
+# renaming the quarantined journal back after that point may only finish
+# undo that is provably not over newer work.
+_WRITES_RESUMED_MARKER = "writes-resumed"
 
 
 def sha256_file(path: Path) -> str:
@@ -93,8 +103,15 @@ class ProjectRecoveryError(ValueError):
     ``recover()`` therefore does not raise forever for the same journal.
     """
 
-    def __init__(self, errors: list[str]):
+    def __init__(
+        self,
+        errors: list[str],
+        limit_errors: list[InputResourceLimitError] | None = None,
+    ):
         self.errors = tuple(errors)
+        # Typed resource-limit failures retain their identity through
+        # aggregation so public surfaces classify them CS-SEC-002.
+        self.limit_errors = tuple(limit_errors or ())
         super().__init__("project transaction recovery incomplete: " + "; ".join(self.errors))
 
 
@@ -934,13 +951,18 @@ def durable_atomic_write(path: Path, payload: bytes) -> None:
 
 
 def _canonical_transaction_id(name: str) -> int | None:
-    """Return the transaction ID for a canonical directory name, else None."""
+    """Return the transaction ID for a canonical directory name, else None.
+
+    Canonical form is ASCII decimal, no leading zeros/signs/whitespace.
+    Existing IDs up to the u64 maximum are recognised (previous writers
+    could allocate them); allocation separately caps new IDs.
+    """
     if (
         name.isascii()
         and name.isdigit()
-        and len(name) <= 19
+        and len(name) <= 20
         and str(int(name)) == name
-        and int(name) > 0
+        and 0 < int(name) <= MAX_EXISTING_TRANSACTION_ID
     ):
         return int(name)
     return None
@@ -949,10 +971,10 @@ def _canonical_transaction_id(name: str) -> int | None:
 def _find_transaction_dir(transaction_dir: Path) -> int:
     """Return the next available canonical numeric transaction ID.
 
-    Non-canonical names (leading zeros, signs, whitespace, more than 19
-    digits) are not transaction IDs recovery would recognise, so they do
-    not influence allocation. Exhausting the canonical range fails loudly
-    instead of allocating an ID recovery would silently ignore.
+    Non-canonical names (leading zeros, signs, whitespace) are not
+    transaction IDs recovery would recognise, so they do not influence
+    allocation. An existing oversized ID from a previous writer blocks
+    allocation loudly instead of restarting at 1 beside it.
     """
     biggest = 0
     if transaction_dir.is_dir():
@@ -1035,10 +1057,6 @@ class ProjectTransaction:
                 live.add(tid)
         return live
 
-    @classmethod
-    def _has_active_transaction(cls, project_dir: Path) -> bool:
-        return bool(cls._active_transaction_ids(project_dir))
-
     def __init__(
         self,
         project_dir: Path,
@@ -1062,16 +1080,18 @@ class ProjectTransaction:
 
         Any interrupted transaction left by an earlier process is rolled
         back first, before this transaction allocates its journal, so a
-        later ``recover()`` can never undo work committed here. A nested
-        transaction (this thread already has one active for the project)
-        skips recovery: the outer transaction's journal is live state, not
-        crash debris, and the outer ``__enter__`` already recovered.
+        later ``recover()`` can never undo work committed here. Nested
+        entry recovers too: a live outer transaction does not prove every
+        journal is live, and recovery skips only genuinely active IDs, so
+        an abandoned inner journal is still undone before new work starts.
+        Starting a transaction also marks quarantined journals as
+        writes-resumed, disabling blind replay of their undo afterwards.
         """
         self._lock = ProjectLock(self.project_dir, timeout=self.lock_timeout).__enter__()
         try:
-            if not self._has_active_transaction(self.project_dir):
-                self.recover(self.project_dir)
+            self.recover(self.project_dir)
             base = contained_project_path(self.project_dir, "logs/transactions")
+            self._mark_quarantined_writes_resumed(base)
             base.mkdir(parents=True, exist_ok=True)
             self._id = _find_transaction_dir(base)
             transaction_dir = base / str(self._id)
@@ -1092,6 +1112,36 @@ class ProjectTransaction:
                 self._unregister_active()
                 self._lock.__exit__(*error)
             raise
+
+    @staticmethod
+    def _mark_quarantined_writes_resumed(base: Path) -> None:
+        """Record that writes resumed beside quarantined journals.
+
+        After this marker exists, renaming a quarantined journal back to
+        ``journal.json`` can no longer blindly replay undo: content checks
+        cannot distinguish the transaction's own bytes from a later commit
+        of identical bytes, so replay refuses anything ambiguous.
+        """
+        if not base.is_dir():
+            return
+        for tx_dir in base.iterdir():
+            if _canonical_transaction_id(tx_dir.name) is None:
+                continue
+            try:
+                metadata = tx_dir.lstat()
+            except OSError:
+                continue
+            if (
+                not stat.S_ISDIR(metadata.st_mode)
+                or stat.S_ISLNK(metadata.st_mode)
+                or getattr(metadata, "st_file_attributes", 0) & _REPARSE_POINT
+            ):
+                continue
+            marker = tx_dir / _WRITES_RESUMED_MARKER
+            if marker.exists() or marker.is_symlink():
+                continue
+            if any(tx_dir.glob("journal.quarantined*.json")):
+                durable_atomic_write(marker, b"writes resumed after quarantine\n")
 
     @staticmethod
     def _is_protected_target(relative: str) -> bool:
@@ -1140,6 +1190,25 @@ class ProjectTransaction:
             for entry in self._journal
         ):
             raise ValueError("cannot mix append and replacement for one path")
+        existing = next(
+            (entry for entry in self._journal if entry.get("path") == relative),
+            None,
+        )
+        if existing is not None:
+            # Coalesce repeated replacements: keep the first backup (the
+            # pre-transaction bytes) and publish only the last payload, so
+            # recovery has one unambiguous replacement to undo instead of
+            # reporting a false conflict on the intermediate bytes.
+            updated = dict(existing)
+            updated["staged_sha256"] = hashlib.sha256(payload).hexdigest()
+            self._check_journal_limits(
+                [updated if entry is existing else entry for entry in self._journal]
+            )
+            durable_atomic_write(
+                contained_project_path(self.project_dir, existing["staged"]), payload
+            )
+            existing["staged_sha256"] = updated["staged_sha256"]
+            return
         index = len(self._journal) + 1
         backup_name = f"backup-{index:03d}-{path.name}"
         staged_name = f"staged-{index:03d}-{path.name}"
@@ -1288,16 +1357,19 @@ class ProjectTransaction:
             os.fsync(handle.fileno())
         fsync_directory(destination.parent)
 
-    def _rollback_append(self, entry: dict) -> None:
+    def _rollback_append(self, entry: dict, *, writes_resumed: bool = False) -> None:
         """Restore one append target to its exact pre-transaction bytes.
 
         Guarded replay: the bytes after ``repair_size`` must be a prefix of
         the recorded payload (applied or partially applied) or of the
         original tail (not yet applied, already rolled back, or partially
         rolled back). Anything else is intervening newer work, which is
-        preserved and reported instead of truncated away. This is what
-        makes renaming a quarantined journal back safe after later
-        transactions have committed.
+        preserved and reported instead of truncated away.
+
+        After writes have resumed beside a quarantined journal, content
+        alone cannot distinguish this transaction's append from a later
+        commit of identical bytes, so replay then only completes undo
+        that is provably not over newer work and refuses the rest.
         """
         destination = contained_project_path(self.project_dir, entry["path"])
         payload = base64.b64decode(entry["payload"], validate=True)
@@ -1327,6 +1399,15 @@ class ProjectTransaction:
             ) as handle:
                 handle.seek(entry["repair_size"])
                 suffix = handle.read(suffix_size)
+                if writes_resumed and not (
+                    suffix == original_tail
+                    or (original_tail.startswith(suffix) and not payload.startswith(suffix))
+                ):
+                    raise ValueError(
+                        f"append target '{entry['path']}' cannot be rolled "
+                        "back after writes resumed beside its quarantined "
+                        "journal; refusing to truncate possibly newer work"
+                    )
                 if not (payload.startswith(suffix) or original_tail.startswith(suffix)):
                     raise ValueError(
                         f"append target '{entry['path']}' changed since the "
@@ -1346,6 +1427,12 @@ class ProjectTransaction:
             if metadata is not None:
                 if not stat.S_ISREG(metadata.st_mode):
                     raise ValueError(f"path '{entry['path']}' must be a regular file")
+                if writes_resumed:
+                    raise ValueError(
+                        f"append target '{entry['path']}' cannot be rolled "
+                        "back after writes resumed beside its quarantined "
+                        "journal; refusing to delete possibly newer work"
+                    )
                 if metadata.st_size > len(payload):
                     raise ValueError(
                         f"append target '{entry['path']}' changed since the "
@@ -1472,19 +1559,32 @@ class ProjectTransaction:
             ):
                 raise ValueError(f"journal entry {field} is not a SHA-256 digest")
 
-    def _rollback_entry(self, entry: dict) -> None:
+    def _rollback_entry(
+        self,
+        entry: dict,
+        *,
+        writes_resumed: bool = False,
+        from_recovery: bool = False,
+    ) -> None:
         """Roll back one validated journal entry (replace or append).
 
         Guarded replay for replacements: when the journal records digests
         (every journal this writer produces), the current target must hold
         either the staged bytes this transaction published or the backup
-        bytes it captured. Anything else is intervening newer work and is
-        preserved. A create-undo (``backup: null``) deletes only bytes
-        matching the staged digest. Legacy journals without digests keep
-        the previous behaviour, since their provenance cannot be checked.
+        bytes it captured, and the backup itself is verified against its
+        recorded digest before it is installed. Anything else is
+        intervening newer work, a missing/damaged backup, or incomplete
+        evidence, and is preserved and reported. A create-undo
+        (``backup: null``) deletes only bytes matching the staged digest,
+        and during recovery only when the staged file still corroborates
+        the journal; a supplied journal alone never deletes a file.
+        After writes resumed beside a quarantined journal, ambiguous
+        replay (including identical later bytes) is refused outright.
+        Legacy journals without digests keep the previous behaviour,
+        since their provenance cannot be checked.
         """
         if entry.get("operation") == "append":
-            self._rollback_append(entry)
+            self._rollback_append(entry, writes_resumed=writes_resumed)
             return
         dest = contained_project_path(self.project_dir, entry["path"])
         try:
@@ -1495,20 +1595,41 @@ class ProjectTransaction:
             raise ValueError(f"path '{entry['path']}' must be a regular file")
         backup_path = entry.get("backup")
         staged_sha256 = entry.get("staged_sha256")
+        backup_sha256 = entry.get("backup_sha256")
+        current_sha256 = self._contained_sha256(entry["path"]) if metadata is not None else None
         if backup_path:
+            if backup_sha256 is not None and current_sha256 == backup_sha256:
+                # Already restored; a missing/damaged backup is irrelevant.
+                return
             backup = contained_project_path(self.project_dir, backup_path)
             try:
                 backup_metadata = backup.lstat()
-            except FileNotFoundError:
-                # Already restored by an earlier rollback attempt that
-                # crashed before journal cleanup; nothing left to restore.
-                return
+            except FileNotFoundError as error:
+                if backup_sha256 is None:
+                    # Legacy journal: already restored by an earlier
+                    # rollback attempt that crashed before cleanup.
+                    return
+                raise ValueError(
+                    f"recovery backup '{backup_path}' is missing and the "
+                    f"target '{entry['path']}' does not hold the original "
+                    "bytes; refusing to treat it as restored"
+                ) from error
             if not stat.S_ISREG(backup_metadata.st_mode):
                 raise ValueError(f"recovery backup '{backup_path}' is not a regular file")
+            actual_backup_sha256 = self._contained_sha256(backup_path)
+            if backup_sha256 is not None and actual_backup_sha256 != backup_sha256:
+                raise ValueError(
+                    f"recovery backup '{backup_path}' does not match its "
+                    "recorded digest; refusing to install damaged bytes"
+                )
+            if writes_resumed and current_sha256 == staged_sha256 and staged_sha256:
+                raise ValueError(
+                    f"recovery target '{entry['path']}' cannot be rolled "
+                    "back after writes resumed beside its quarantined "
+                    "journal; refusing to undo possibly newer work"
+                )
             if metadata is not None and staged_sha256 is not None:
-                current_sha256 = self._contained_sha256(entry["path"])
-                backup_sha256 = entry.get("backup_sha256") or self._contained_sha256(backup_path)
-                if current_sha256 not in (staged_sha256, backup_sha256):
+                if current_sha256 not in (staged_sha256, actual_backup_sha256):
                     raise ValueError(
                         f"recovery target '{entry['path']}' changed since the "
                         "transaction; refusing to roll back over newer work"
@@ -1516,14 +1637,31 @@ class ProjectTransaction:
             replace_contained(self.project_dir, backup_path, entry["path"])
             fsync_directory(dest.parent)
         elif metadata is not None:
+            if writes_resumed:
+                raise ValueError(
+                    f"recovery target '{entry['path']}' cannot be deleted "
+                    "after writes resumed beside its quarantined journal; "
+                    "refusing to delete possibly newer work"
+                )
+            staged_path = contained_project_path(self.project_dir, entry["staged"])
+            try:
+                staged_metadata = staged_path.lstat()
+            except FileNotFoundError:
+                staged_metadata = None
+            if from_recovery and (
+                staged_metadata is None or not stat.S_ISREG(staged_metadata.st_mode)
+            ):
+                raise ValueError(
+                    f"recovery staged file '{entry['staged']}' is missing; "
+                    f"refusing to delete '{entry['path']}' on the journal's "
+                    "claim alone"
+                )
             expected_sha256 = staged_sha256 or self._contained_sha256(entry["staged"])
-            if expected_sha256 is not None:
-                current_sha256 = self._contained_sha256(entry["path"])
-                if current_sha256 != expected_sha256:
-                    raise ValueError(
-                        f"recovery target '{entry['path']}' changed since the "
-                        "transaction; refusing to delete newer work"
-                    )
+            if expected_sha256 is not None and current_sha256 != expected_sha256:
+                raise ValueError(
+                    f"recovery target '{entry['path']}' changed since the "
+                    "transaction; refusing to delete newer work"
+                )
             remove_contained(self.project_dir, entry["path"])
             if dest.parent.is_dir():
                 fsync_directory(dest.parent)
@@ -1590,33 +1728,35 @@ class ProjectTransaction:
             self._write_journal()
             raise
 
-    def _journal_document(self, targets: list[dict]) -> dict:
+    def _journal_document(self, targets: list[dict], phase: str | None = None) -> dict:
         return {
             "schema_version": self.JOURNAL_SCHEMA_VERSION,
             "operation": self.operation,
-            "phase": self._phase,
+            "phase": self._phase if phase is None else phase,
             "targets": targets,
         }
 
-    def _check_journal_limits(self, targets: list[dict]) -> bytes:
-        """Serialize a candidate journal and enforce the recovery caps.
+    def _check_journal_limits(self, targets: list[dict]) -> None:
+        """Enforce the recovery caps on a candidate journal.
 
         The writer must never produce a journal recovery cannot read:
         exceeding a cap is refused here, before any target is published,
-        instead of quarantining without undo after a crash.
+        instead of quarantining without undo after a crash. Size is
+        budgeted for the longest phase name (``rolled_back``) so a journal
+        that fits while publishing can always record its rollback.
         """
         if len(targets) > MAX_JOURNAL_ENTRIES:
-            raise ValueError(
-                f"transaction journal exceeds the {MAX_JOURNAL_ENTRIES}-entry "
-                "journal limit; refusing to publish targets recovery "
-                "could not roll back"
+            raise InputResourceLimitError(
+                f"the transaction journal entry limit of {MAX_JOURNAL_ENTRIES} "
+                "entries; refusing to publish targets recovery could not "
+                "roll back"
             )
-        payload = canonical_json_bytes(self._journal_document(targets))
+        payload = canonical_json_bytes(self._journal_document(targets, phase="rolled_back"))
         if len(payload) > MAX_JOURNAL_BYTES:
-            raise ValueError(
-                f"transaction journal exceeds the {MAX_JOURNAL_BYTES}-byte "
-                "journal limit; refusing to publish targets recovery "
-                "could not roll back"
+            raise InputResourceLimitError(
+                f"the transaction journal size limit of {MAX_JOURNAL_BYTES} "
+                "bytes; refusing to publish targets recovery could not "
+                "roll back"
             )
         stack: list[object] = [targets, self.operation]
         while stack:
@@ -1626,19 +1766,18 @@ class ProjectTransaction:
             elif isinstance(value, list):
                 stack.extend(value)
             elif isinstance(value, str) and len(value) > MAX_JOURNAL_STRING_CHARS:
-                raise ValueError(
-                    "transaction journal entry exceeds the "
-                    f"{MAX_JOURNAL_STRING_CHARS}-character journal string "
-                    "limit; refusing to publish targets recovery could "
-                    "not roll back"
+                raise InputResourceLimitError(
+                    "the transaction journal string limit of "
+                    f"{MAX_JOURNAL_STRING_CHARS} characters; refusing to "
+                    "publish targets recovery could not roll back"
                 )
-        return payload
 
     def _write_journal(self) -> None:
         """Persist the transaction journal in canonical JSON."""
         if self._dir is None:
             return
-        payload = self._check_journal_limits(self._journal)
+        self._check_journal_limits(self._journal)
+        payload = canonical_json_bytes(self._journal_document(self._journal))
         durable_atomic_write(self._dir / "journal.json", payload)
 
     def _cleanup(self) -> None:
@@ -1714,9 +1853,12 @@ class ProjectTransaction:
         attempted. Quarantine is what keeps a bad journal from wedging the
         project forever while never deleting the evidence: renaming the
         quarantined file back to ``journal.json`` re-arms recovery manually,
-        and replay is guarded per entry against intervening change, so
-        finishing a quarantined rollback cannot truncate or delete work
-        committed since.
+        and replay is guarded per entry against intervening change. Once a
+        later transaction has started beside the quarantined journal
+        (writes resumed), ambiguous replay is refused outright, including
+        a later commit of identical bytes. ``staging`` journals published
+        nothing and terminal ``rolled_back``/``committed`` journals already
+        finished, so those are only cleaned up, never replayed.
         """
         project_dir = Path(project_dir)
         if not project_dir.is_dir():
@@ -1725,6 +1867,7 @@ class ProjectTransaction:
         if not base.is_dir():
             return
         errors: list[str] = []
+        limit_errors: list[InputResourceLimitError] = []
         # Only a caller already holding the lock can have a live transaction
         # in this thread; capture that before acquiring the lock ourselves.
         lock_held_before = ProjectLock._is_held(project_dir)
@@ -1740,13 +1883,17 @@ class ProjectTransaction:
                     # it is not crash debris.
                     continue
                 try:
-                    errors.extend(ProjectTransaction._recover_journal_dir(project_dir, base, tid))
+                    journal_errors, journal_limits = ProjectTransaction._recover_journal_dir(
+                        project_dir, base, tid
+                    )
+                    errors.extend(journal_errors)
+                    limit_errors.extend(journal_limits)
                 except Exception as error:
                     # One directory's failure (e.g. a cleanup fsync) must
                     # not abort recovery of the remaining journals.
                     errors.append(f"transaction {tid}: recovery failed: {error}")
         if errors:
-            raise ProjectRecoveryError(errors)
+            raise ProjectRecoveryError(errors, limit_errors)
 
     @staticmethod
     def _transaction_ids(base: Path) -> list[int]:
@@ -1763,14 +1910,16 @@ class ProjectTransaction:
         return sorted(ids, reverse=True)
 
     @staticmethod
-    def _recover_journal_dir(project_dir: Path, base: Path, tid: int) -> list[str]:
+    def _recover_journal_dir(
+        project_dir: Path, base: Path, tid: int
+    ) -> tuple[list[str], list[InputResourceLimitError]]:
         """Recover one transaction directory, quarantining on failure."""
         tx_dir = base / str(tid)
         journal_path = tx_dir / "journal.json"
         try:
             metadata = tx_dir.lstat()
         except OSError:
-            return []
+            return [], []
         if (
             not stat.S_ISDIR(metadata.st_mode)
             or stat.S_ISLNK(metadata.st_mode)
@@ -1780,14 +1929,14 @@ class ProjectTransaction:
                 return [
                     f"transaction {tid}: journal directory is not a "
                     "regular directory; refusing to act on it"
-                ]
-            return []
+                ], []
+            return [], []
         try:
             journal_metadata = journal_path.lstat()
         except FileNotFoundError:
-            return ProjectTransaction._discard_unpublished(tx_dir, base)
+            return ProjectTransaction._discard_unpublished(tx_dir, base), []
         except OSError as error:
-            return [f"transaction {tid}: cannot inspect journal: {error}"]
+            return [f"transaction {tid}: cannot inspect journal: {error}"], []
         if not stat.S_ISREG(journal_metadata.st_mode) or (
             getattr(journal_metadata, "st_file_attributes", 0) & _REPARSE_POINT
         ):
@@ -1800,29 +1949,45 @@ class ProjectTransaction:
             quarantine_error = ProjectTransaction._quarantine_journal(project_dir, tx_dir, tid)
             if quarantine_error is not None:
                 errors.append(quarantine_error)
-            return errors
-        errors, quarantine = ProjectTransaction._recover_one(project_dir, tx_dir, tid)
+            return errors, []
+        errors, quarantine, limit_errors = ProjectTransaction._recover_one(project_dir, tx_dir, tid)
         if errors and quarantine:
             # Quarantine in place: evidence and backups stay, the journal
             # stops being retried on every later call.
             quarantine_error = ProjectTransaction._quarantine_journal(project_dir, tx_dir, tid)
             if quarantine_error is not None:
                 errors.append(quarantine_error)
-        return errors
+        return errors, limit_errors
 
     @staticmethod
     def _quarantine_journal(project_dir: Path, tx_dir: Path, tid: int) -> str | None:
+        """Rename ``journal.json`` aside without following the node itself.
+
+        The transaction directory was already validated as a regular
+        contained directory; renaming the directory entry directly (via
+        its parent descriptor where available) quarantines a symlink or
+        reparse point as-is instead of resolving through it, which the
+        contained-path validation would reject and wedge recovery.
+        """
         try:
-            quarantine = tx_dir / "journal.quarantined.json"
+            quarantine_name = "journal.quarantined.json"
             suffix = 2
-            while quarantine.exists():
-                quarantine = tx_dir / f"journal.quarantined-{suffix}.json"
+            while (tx_dir / quarantine_name).exists() or (tx_dir / quarantine_name).is_symlink():
+                quarantine_name = f"journal.quarantined-{suffix}.json"
                 suffix += 1
-            replace_contained(
-                project_dir,
-                f"logs/transactions/{tid}/journal.json",
-                f"logs/transactions/{tid}/{quarantine.name}",
-            )
+            if _HAS_NOFOLLOW:
+                descriptor = os.open(tx_dir, os.O_RDONLY | _O_NOFOLLOW)
+                try:
+                    os.replace(
+                        "journal.json",
+                        quarantine_name,
+                        src_dir_fd=descriptor,
+                        dst_dir_fd=descriptor,
+                    )
+                finally:
+                    os.close(descriptor)
+            else:
+                os.replace(tx_dir / "journal.json", tx_dir / quarantine_name)
             fsync_directory(tx_dir)
         except OSError as error:
             return f"transaction {tid}: could not quarantine journal: {error}"
@@ -1860,8 +2025,14 @@ class ProjectTransaction:
         return []
 
     @staticmethod
-    def _load_journal(tx_dir: Path, tid: int) -> tuple[dict | None, list[str]]:
-        """Load and shape-check one journal document."""
+    def _load_journal(
+        tx_dir: Path, tid: int
+    ) -> tuple[dict | None, list[str], list[InputResourceLimitError]]:
+        """Load and shape-check one journal document.
+
+        Resource-limit failures keep their typed identity alongside the
+        diagnostic text so aggregation cannot downgrade CS-SEC-002.
+        """
         try:
             journal = loads_bounded_json(
                 read_bytes_nofollow(tx_dir / "journal.json", max_bytes=MAX_JOURNAL_BYTES),
@@ -1870,18 +2041,32 @@ class ProjectTransaction:
                 max_entries=MAX_JOURNAL_ENTRIES,
                 max_string_chars=MAX_JOURNAL_STRING_CHARS,
             )
+        except InputResourceLimitError as error:
+            return (
+                None,
+                [f"transaction {tid}: journal exceeds a resource limit: {error}"],
+                [error],
+            )
         except (json.JSONDecodeError, OSError, ValueError) as error:
-            return None, [f"transaction {tid}: journal is unreadable or corrupt: {error}"]
+            return None, [f"transaction {tid}: journal is unreadable or corrupt: {error}"], []
         if not isinstance(journal, dict):
-            return None, [f"transaction {tid}: journal is not an object"]
+            return None, [f"transaction {tid}: journal is not an object"], []
         version = journal.get("schema_version")
         if version is not None and version != ProjectTransaction.JOURNAL_SCHEMA_VERSION:
-            return None, [f"transaction {tid}: unsupported journal schema_version {version!r}"]
+            return (
+                None,
+                [f"transaction {tid}: unsupported journal schema_version {version!r}"],
+                [],
+            )
         if journal.get("phase") not in ("staging", "publishing", "rolled_back", "committed"):
-            return None, [f"transaction {tid}: journal has unknown phase {journal.get('phase')!r}"]
+            return (
+                None,
+                [f"transaction {tid}: journal has unknown phase {journal.get('phase')!r}"],
+                [],
+            )
         if not isinstance(journal.get("targets"), list):
-            return None, [f"transaction {tid}: journal targets is not a list"]
-        return journal, []
+            return None, [f"transaction {tid}: journal targets is not a list"], []
+        return journal, [], []
 
     @staticmethod
     def _cleanup_transaction_dir(tx_dir: Path) -> list[str]:
@@ -1905,33 +2090,42 @@ class ProjectTransaction:
         return []
 
     @staticmethod
-    def _recover_one(project_dir: Path, tx_dir: Path, tid: int) -> tuple[list[str], bool]:
-        """Roll back one journal; return ``(failures, quarantine)``.
+    def _recover_one(
+        project_dir: Path, tx_dir: Path, tid: int
+    ) -> tuple[list[str], bool, list[InputResourceLimitError]]:
+        """Roll back one journal; return ``(failures, quarantine, limits)``.
 
         Schema validation of the whole journal happens before any entry is
         acted on, so a crafted or malformed journal changes nothing. Runtime
         failures are isolated per entry so the remaining entries still roll
         back. ``quarantine`` is False when undo succeeded and only cleanup
         failed: the journal may already be deleted, so quarantining it
-        would be meaningless.
+        would be meaningless. Only ``publishing`` journals replay undo:
+        ``staging`` published nothing and ``rolled_back``/``committed``
+        are terminal, so those are cleaned up without touching targets.
         """
-        journal, errors = ProjectTransaction._load_journal(tx_dir, tid)
+        journal, errors, limit_errors = ProjectTransaction._load_journal(tx_dir, tid)
         if journal is None:
-            return errors, True
-        if journal["phase"] != "committed":
+            return errors, True, limit_errors
+        if journal["phase"] == "publishing":
             try:
                 entries = [
                     ProjectTransaction._validate_journal_entry(entry, tid)
                     for entry in journal["targets"]
                 ]
             except ValueError as error:
-                return [f"transaction {tid}: invalid journal: {error}"], True
+                return [f"transaction {tid}: invalid journal: {error}"], True, limit_errors
+            writes_resumed = (tx_dir / _WRITES_RESUMED_MARKER).exists()
             recovery = ProjectTransaction(project_dir, "recovery")
             for entry in reversed(entries):
                 try:
-                    recovery._rollback_entry(entry)
+                    recovery._rollback_entry(
+                        entry,
+                        writes_resumed=writes_resumed,
+                        from_recovery=True,
+                    )
                 except Exception as error:
                     errors.append(f"transaction {tid} target {entry['path']}: {error}")
             if errors:
-                return errors, True
-        return ProjectTransaction._cleanup_transaction_dir(tx_dir), False
+                return errors, True, limit_errors
+        return ProjectTransaction._cleanup_transaction_dir(tx_dir), False, limit_errors

@@ -26,7 +26,7 @@ from comic_sol_product.engine.compose_pages import (  # noqa: E402
     compose_project,
     main as compose_main,
 )
-from comic_sol_product.engine.export_pdf import export_pdf, guarded_export  # noqa: E402
+from comic_sol_product.engine.export_pdf import PdfExportError, export_pdf, guarded_export  # noqa: E402
 from comic_sol_product.engine.handoff_archive import export_handoff_archive  # noqa: E402
 from comic_sol_product.engine.letter_panels import letter_project  # noqa: E402
 from comic_sol_product.engine.page_quality import (  # noqa: E402
@@ -275,6 +275,35 @@ class RecoveryBeforeSnapshotTests(unittest.TestCase):
                 frame.close()
         self.assertGreater(pixel[0], 200)
         self.assertLess(pixel[2], 60)
+
+    def test_guarded_export_does_not_delete_manifest_for_crafted_journal(self):
+        # Round 3: a journal supplied with a copied project directory
+        # declaring project.json as a create-undo, with no staged file to
+        # corroborate it, must not delete the manifest during export.
+        project = self._fixture_project(publish_qa=True)
+        original = (project / "project.json").read_bytes()
+        tx_dir = project / "logs/transactions/1"
+        tx_dir.mkdir(parents=True, exist_ok=True)
+        (tx_dir / "journal.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": "1.0",
+                    "operation": "crafted",
+                    "phase": "publishing",
+                    "targets": [
+                        {
+                            "path": "project.json",
+                            "backup": None,
+                            "staged": "logs/transactions/1/staged-001-project.json",
+                            "staged_sha256": hashlib.sha256(original).hexdigest(),
+                        }
+                    ],
+                }
+            )
+        )
+        with self.assertRaises(PdfExportError):
+            guarded_export(project)
+        self.assertEqual(original, (project / "project.json").read_bytes())
 
     # -- page quality ------------------------------------------------------
 

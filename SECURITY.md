@@ -35,6 +35,11 @@ Everything a caller can place inside the project root is untrusted, so the engin
 - A project JSON document is at most 2 MiB of UTF-8, at most 64 levels of nesting, at most 4096 entries per array or object, and at most 65,536 characters per string. The append-only `logs/events.jsonl` log is capped at 8 MiB as a whole.
 - A raster is checked against a 128 MiB encoded-byte ceiling before decode, in addition to the existing decoded-pixel ceiling (`MAX_DECODED_PIXELS`).
 - All project reads go through the no-follow bounded readers in `scripts/project_io.py` (`read_contained_bytes`, `read_contained_json`, `read_bytes_nofollow`, `read_json_nofollow`); file size is checked before any read or decode.
+- Transaction journals inline base64 append tails/payloads, so they carry their own documented caps (64 MiB document, 16 Mi-character strings, 65,536 entries), enforced by both writers before publishing and by both recovery readers; the native limits are generated from the canonical Python constants so the runtimes cannot drift.
+
+### Project-directory trust boundary
+
+A project directory on disk is trusted local state for journal integrity: automatic recovery replays a `publishing` journal's undo, guarded per entry against intervening change, missing/damaged backups, and uncorroborated create-undo claims, and quarantines anything it cannot safely finish. A journal supplied inside an imported handoff archive is not trusted — archive import rejects lock and transaction-journal members outright. Do not open a project directory copied from an untrusted source and expect recovery to distinguish its journals from genuine crash debris; import it through the handoff archive path instead.
 
 ### Narrative field limits and hygiene
 

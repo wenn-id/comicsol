@@ -52,6 +52,20 @@ class StructuredErrorContractTests(unittest.TestCase):
         self.assertEqual(cli_error.category, mcp_error.category)
         self.assertNotIn("secret", json.dumps(error_payload(error, command="status")))
 
+    def test_wrapped_limit_failure_still_classifies_as_cs_sec_002(self):
+        # A journal resource-limit failure aggregated by recovery and then
+        # wrapped by guarded export must not downgrade to CS-EXPORT-001.
+        from comic_sol_product.engine.input_limits import InputResourceLimitError
+        from comic_sol_product.engine.project_io import ProjectRecoveryError
+
+        limit = InputResourceLimitError("the JSON string length limit of 16 characters")
+        recovery = ProjectRecoveryError(["transaction 1: journal exceeds"], [limit])
+        self.assertEqual("CS-SEC-002", classify_exception(recovery).code)
+        try:
+            raise PdfExportError(f"invalid project manifest: {recovery}") from recovery
+        except PdfExportError as wrapped:
+            self.assertEqual("CS-SEC-002", classify_exception(wrapped).code)
+
     def test_payload_has_machine_fields_and_safe_human_rendering(self):
         error = ValueError("invalid project data")
         payload = error_payload(error, command="validate")

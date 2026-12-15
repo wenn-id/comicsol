@@ -68,7 +68,7 @@ pub fn recover(root: &File, _lock: &project_fs::ProjectLock) -> Result<()> {
 fn recover_one(root: &File, dir: &File, id: &str) -> Result<bool> {
     let filename = Path::new("journal.json");
     let journal = match project_fs::metadata(dir, filename) {
-        Ok(Some(meta)) if meta.is_file() => manifest::read(dir, "journal.json").ok(),
+        Ok(Some(meta)) if meta.is_file() => manifest::read_journal(dir).ok(),
         Ok(None) => return discard_unpublished(dir),
         _ => None,
     };
