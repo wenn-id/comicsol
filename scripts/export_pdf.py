@@ -233,7 +233,23 @@ def _render_verified_payload(
 
 
 def export_pdf(project_dir: Path, output_path: Path | None = None) -> Path:
-    """Validate, fully verify, and atomically publish an ordered raster PDF."""
+    """Validate, fully verify, and atomically publish an ordered raster PDF.
+
+    The standalone path takes the same lock-and-recover-first discipline as
+    `guarded_export`: recovery runs before the manifest or any page is read,
+    so the PDF can never be rendered from a partially published page that a
+    later recovery would roll back underneath it.
+    """
+    project_dir = Path(project_dir)
+    if not project_dir.is_dir():
+        raise PdfExportError(f"invalid project manifest: {project_dir} is not a directory")
+    with ProjectLock(project_dir, timeout=PROJECT_OPERATION_LOCK_TIMEOUT):
+        ProjectTransaction.recover(project_dir)
+        return _export_pdf_locked(project_dir, output_path)
+
+
+def _export_pdf_locked(project_dir: Path, output_path: Path | None = None) -> Path:
+    """Render and publish the PDF with the project lock held and recovered."""
     project_dir = Path(project_dir)
     manifest = _validated_manifest(project_dir)
     page_paths = discover_pages(project_dir)
@@ -264,9 +280,14 @@ def guarded_export(project_dir: Path, output_path: Path | None = None) -> Path:
     caller_project_dir = Path(project_dir)
     try:
         resolved_project_dir = caller_project_dir.resolve(strict=True)
-        read_project_manifest(
-            contained_project_path(resolved_project_dir, "project.json", must_exist=True)
-        )
+        # Fail fast on an invalid manifest before taking the lock -- but only
+        # when no leftover journal could explain it as a partial publication.
+        # With a journal present, the locked section recovers first and only
+        # then reads the manifest.
+        if not any((resolved_project_dir / "logs/transactions").glob("*/journal.json")):
+            read_project_manifest(
+                contained_project_path(resolved_project_dir, "project.json", must_exist=True)
+            )
     except (OSError, ValueError, json.JSONDecodeError) as error:
         raise PdfExportError(f"invalid project manifest: {error}") from error
     with ProjectLock(caller_project_dir, timeout=PROJECT_OPERATION_LOCK_TIMEOUT):
@@ -278,6 +299,9 @@ def _guarded_export_locked(project_dir: Path, output_path: Path | None = None) -
     try:
         caller_project_dir = Path(project_dir)
         project_dir = caller_project_dir.resolve(strict=True)
+        # Recover before the snapshot (manifest, validation, page/QA capture
+        # and their provenance digests), not at transaction entry after it.
+        ProjectTransaction.recover(project_dir)
         manifest = read_project_manifest(
             contained_project_path(project_dir, "project.json", must_exist=True)
         )

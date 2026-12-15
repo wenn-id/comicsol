@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import json
 import os
 import errno
@@ -1120,6 +1122,9 @@ class ProjectTransactionTests(unittest.TestCase):
 
         with project_io.ProjectLock(self.project):
             with project_io.ProjectTransaction(self.project, "export") as transaction:
+                # Recovery must already have run at transaction entry, before
+                # anything is staged under the manual lock.
+                self.assertEqual(b"old-one", (self.project / "pages/page-001.png").read_bytes())
                 transaction.stage_bytes("pages/page-001.png", b"newer")
 
         self.assertEqual(b"newer", (self.project / "pages/page-001.png").read_bytes())
@@ -1281,7 +1286,11 @@ class ProjectTransactionTests(unittest.TestCase):
         tx_dir = self._write_journal(
             1,
             [
-                {"path": "plan/story-plan.json", "backup": None},
+                {
+                    "path": "plan/story-plan.json",
+                    "backup": None,
+                    "staged": "logs/transactions/1/staged-002-story-plan.json",
+                },
                 {
                     "path": "project.json",
                     "backup": "source/input.txt",
@@ -1290,7 +1299,9 @@ class ProjectTransactionTests(unittest.TestCase):
             ],
         )
 
-        with self.assertRaises(project_io.ProjectRecoveryError):
+        with self.assertRaisesRegex(
+            project_io.ProjectRecoveryError, "outside its transaction directory"
+        ):
             project_io.ProjectTransaction.recover(self.project)
 
         self.assertEqual(b'{"project_id":"demo"}', (self.project / "project.json").read_bytes())
@@ -1321,9 +1332,15 @@ class ProjectTransactionTests(unittest.TestCase):
 
         self._write_journal(
             2,
-            [{"path": ".comic-sol.lock", "backup": None}],
+            [
+                {
+                    "path": ".comic-sol.lock",
+                    "backup": None,
+                    "staged": "logs/transactions/2/staged-001-lock",
+                }
+            ],
         )
-        with self.assertRaises(project_io.ProjectRecoveryError):
+        with self.assertRaisesRegex(project_io.ProjectRecoveryError, "protected engine state"):
             project_io.ProjectTransaction.recover(self.project)
 
     def test_legitimate_project_json_transaction_commits_and_recovers(self):
@@ -1346,6 +1363,328 @@ class ProjectTransactionTests(unittest.TestCase):
         )
         project_io.ProjectTransaction.recover(self.project)
         self.assertEqual(b'{"version":2}', (self.project / "project.json").read_bytes())
+
+    def test_recover_rejects_journal_entry_with_omitted_backup_key(self):
+        # T2: an omitted backup key is not an explicit null (create-undo).
+        self._write_journal(
+            1,
+            [
+                {
+                    "path": "pages/page-001.png",
+                    "staged": "logs/transactions/1/staged-001-page-001.png",
+                }
+            ],
+        )
+        with self.assertRaisesRegex(project_io.ProjectRecoveryError, "backup"):
+            project_io.ProjectTransaction.recover(self.project)
+        self.assertEqual(b"old-one", (self.project / "pages/page-001.png").read_bytes())
+
+    def test_recover_rejects_append_entry_with_omitted_tail_or_payload(self):
+        event_path = self.project / "logs/events.jsonl"
+        event_path.write_bytes(b'{"event":"before"}\n')
+        for tid, entry in (
+            (
+                1,
+                {
+                    "operation": "append",
+                    "path": "logs/events.jsonl",
+                    "original_exists": True,
+                    "original_size": 19,
+                    "repair_size": 19,
+                    "original_tail": "",
+                },
+            ),
+            (
+                2,
+                {
+                    "operation": "append",
+                    "path": "logs/events.jsonl",
+                    "original_exists": True,
+                    "original_size": 19,
+                    "repair_size": 19,
+                    "payload": "e30K",
+                },
+            ),
+        ):
+            self._write_journal(tid, [entry])
+            with self.assertRaises(project_io.ProjectRecoveryError):
+                project_io.ProjectTransaction.recover(self.project)
+            self.assertEqual(b'{"event":"before"}\n', event_path.read_bytes())
+
+    def test_commit_rollback_does_not_undo_replacement_that_never_happened(self):
+        # T3: inner transaction commits a newer version of the same file;
+        # the outer rename then fails, so outer rollback must not clobber it.
+        with project_io.ProjectTransaction(self.project, "outer") as outer:
+            outer.stage_bytes("pages/page-001.png", b"outer-new")
+            with project_io.ProjectTransaction(self.project, "inner") as inner:
+                inner.stage_bytes("pages/page-001.png", b"inner-new")
+            real_replace = project_io.os.replace
+
+            def fail_outer_rename(source, destination, **kwargs):
+                if Path(source).name.startswith("staged-"):
+                    raise OSError("injected outer rename failure")
+                return real_replace(source, destination, **kwargs)
+
+            with (
+                mock.patch.object(project_io.os, "replace", side_effect=fail_outer_rename),
+                self.assertRaisesRegex(OSError, "injected outer rename failure"),
+            ):
+                outer.commit()
+            # The outer context exit must not roll back either.
+            outer._phase = "rolled_back"
+
+        self.assertEqual(b"inner-new", (self.project / "pages/page-001.png").read_bytes())
+
+    def test_commit_rollback_after_rename_when_directory_fsync_fails(self):
+        # T3 sibling: rename succeeded, fsync fails -> still rolls back.
+        real_fsync_directory = project_io.fsync_directory
+        raised = False
+
+        def fail_after_rename(path):
+            nonlocal raised
+            if not raised and (self.project / "pages/page-001.png").read_bytes() == b"new-one":
+                raised = True
+                raise OSError("injected fsync failure")
+            return real_fsync_directory(path)
+
+        with (
+            mock.patch.object(project_io, "fsync_directory", side_effect=fail_after_rename),
+            self.assertRaisesRegex(OSError, "injected fsync failure"),
+        ):
+            with project_io.ProjectTransaction(self.project, "composition") as transaction:
+                transaction.stage_bytes("pages/page-001.png", b"new-one")
+                transaction.commit()
+
+        self.assertTrue(raised)
+        self.assertEqual(b"old-one", (self.project / "pages/page-001.png").read_bytes())
+
+    def test_quarantined_journal_replay_does_not_undo_newer_commits(self):
+        # T4: partial rollback quarantines; later commits land; renaming the
+        # journal back must not truncate/delete the newer work.
+        event_path = self.project / "logs/events.jsonl"
+        before = b'{"event":"before"}\n'
+        appended = b'{"event":"appended"}\n'
+        event_path.write_bytes(before + appended)
+        (self.project / "pages/page-001.png").write_bytes(b"partial")
+        tx_dir = self._write_journal(
+            1,
+            [
+                {
+                    "operation": "append",
+                    "path": "logs/events.jsonl",
+                    "original_exists": True,
+                    "original_size": len(before),
+                    "repair_size": len(before),
+                    "original_tail": "",
+                    "payload": base64.b64encode(appended).decode("ascii"),
+                },
+                {
+                    "path": "pages/page-001.png",
+                    "backup": "logs/transactions/1/backup-002-page-001.png",
+                    "staged": "logs/transactions/1/staged-002-page-001.png",
+                    "backup_sha256": hashlib.sha256(b"old-one").hexdigest(),
+                    "staged_sha256": hashlib.sha256(b"partial").hexdigest(),
+                },
+            ],
+        )
+        # Backup is a directory, so the replace rollback fails and the
+        # journal quarantines after the append already rolled back.
+        (tx_dir / "backup-002-page-001.png").mkdir()
+        with self.assertRaises(project_io.ProjectRecoveryError):
+            project_io.ProjectTransaction.recover(self.project)
+        self.assertEqual(before, event_path.read_bytes())
+        quarantined = list(tx_dir.glob("journal.quarantined*.json"))
+        self.assertEqual(1, len(quarantined))
+
+        with project_io.ProjectTransaction(self.project, "newer") as transaction:
+            transaction.append_bytes("logs/events.jsonl", b'{"event":"newer"}\n')
+            transaction.stage_bytes("pages/page-001.png", b"newer-page")
+
+        quarantined[0].rename(tx_dir / "journal.json")
+        with self.assertRaises(project_io.ProjectRecoveryError):
+            project_io.ProjectTransaction.recover(self.project)
+        self.assertEqual(before + b'{"event":"newer"}\n', event_path.read_bytes())
+        self.assertEqual(b"newer-page", (self.project / "pages/page-001.png").read_bytes())
+
+    def test_recover_create_undo_refuses_to_delete_intervening_content(self):
+        # T4 sibling: backup:null replay deletes only the bytes the
+        # transaction itself published (matched by staged digest).
+        created = self.project / "pages/page-003.png"
+        created.write_bytes(b"newer-content")
+        self._write_journal(
+            1,
+            [
+                {
+                    "path": "pages/page-003.png",
+                    "backup": None,
+                    "staged": "logs/transactions/1/staged-001-page-003.png",
+                    "staged_sha256": hashlib.sha256(b"created-by-transaction").hexdigest(),
+                }
+            ],
+        )
+        with self.assertRaises(project_io.ProjectRecoveryError):
+            project_io.ProjectTransaction.recover(self.project)
+        self.assertEqual(b"newer-content", created.read_bytes())
+
+    def test_recovery_cleanup_fsync_error_does_not_block_older_journals(self):
+        # T5: cleanup fsync failure on the newer journal aggregates and
+        # recovery continues with the older journal.
+        (self.project / "pages/page-001.png").write_bytes(b"partial-one")
+        (self.project / "pages/page-002.png").write_bytes(b"partial-two")
+        for tid, page, old in (
+            (1, "page-001.png", b"old-one"),
+            (2, "page-002.png", b"old-two"),
+        ):
+            self._write_journal(
+                tid,
+                [
+                    {
+                        "path": f"pages/{page}",
+                        "backup": f"logs/transactions/{tid}/backup-001-{page}",
+                        "staged": f"logs/transactions/{tid}/staged-001-{page}",
+                    }
+                ],
+                files={f"backup-001-{page}": old},
+            )
+        real_fsync_directory = project_io.fsync_directory
+        raised = False
+
+        def fail_first_cleanup_fsync(path):
+            nonlocal raised
+            if not raised and Path(path).name == "transactions":
+                raised = True
+                raise OSError("injected cleanup fsync failure")
+            return real_fsync_directory(path)
+
+        with (
+            mock.patch.object(project_io, "fsync_directory", side_effect=fail_first_cleanup_fsync),
+            self.assertRaises(project_io.ProjectRecoveryError),
+        ):
+            project_io.ProjectTransaction.recover(self.project)
+
+        self.assertTrue(raised)
+        self.assertEqual(b"old-one", (self.project / "pages/page-001.png").read_bytes())
+        self.assertEqual(b"old-two", (self.project / "pages/page-002.png").read_bytes())
+        # Journal already cleaned up; repeat recovery is clean.
+        project_io.ProjectTransaction.recover(self.project)
+
+    def test_transaction_id_allocation_stays_within_recovery_range(self):
+        # T6: a retained 19-digit directory exhausts the canonical range;
+        # entry must fail loudly instead of allocating a 20-digit ID that
+        # recovery would silently ignore.
+        huge = self.project / "logs/transactions/9999999999999999999"
+        huge.mkdir(parents=True)
+        (huge / "unrecognized.bin").write_bytes(b"keep")
+
+        with self.assertRaisesRegex(ValueError, "transaction ID"):
+            with project_io.ProjectTransaction(self.project, "composition"):
+                pass
+
+        names = [entry.name for entry in (self.project / "logs/transactions").iterdir()]
+        self.assertTrue(all(len(name) <= 19 for name in names))
+
+    def test_transaction_id_allocation_ignores_noncanonical_names(self):
+        for name in ("007", "99999999999999999999", "+5", " 9"):
+            retained = self.project / "logs/transactions" / name
+            retained.mkdir(parents=True)
+            (retained / "unrecognized.bin").write_bytes(b"keep")
+
+        with project_io.ProjectTransaction(self.project, "composition") as transaction:
+            transaction.stage_bytes("pages/page-001.png", b"new-one")
+            self.assertLessEqual(len(str(transaction._id)), 19)
+
+        self.assertEqual(b"new-one", (self.project / "pages/page-001.png").read_bytes())
+
+    def test_recover_reports_nonregular_journal_node_and_recovers_older(self):
+        # T7: journal.json as a directory is malformed, not missing.
+        (self.project / "pages/page-001.png").write_bytes(b"partial")
+        self._write_journal(
+            1,
+            [
+                {
+                    "path": "pages/page-001.png",
+                    "backup": "logs/transactions/1/backup-001-page-001.png",
+                    "staged": "logs/transactions/1/staged-001-page-001.png",
+                }
+            ],
+            files={"backup-001-page-001.png": b"old-one"},
+        )
+        bad_dir = self.project / "logs/transactions/2/journal.json"
+        bad_dir.mkdir(parents=True)
+        (bad_dir / "marker.txt").write_bytes(b"keep")
+
+        with self.assertRaises(project_io.ProjectRecoveryError):
+            project_io.ProjectTransaction.recover(self.project)
+
+        self.assertEqual(b"old-one", (self.project / "pages/page-001.png").read_bytes())
+        quarantined = list((self.project / "logs/transactions/2").glob("journal.quarantined*"))
+        self.assertEqual(1, len(quarantined))
+        self.assertEqual(b"keep", (quarantined[0] / "marker.txt").read_bytes())
+        # Reported once: repeat recovery proceeds.
+        project_io.ProjectTransaction.recover(self.project)
+
+    def test_recover_restores_large_torn_tail_after_crash(self):
+        # T8: a torn tail whose base64 form exceeds the generic JSON string
+        # cap must still be readable by recovery (journal-specific caps).
+        event_path = self.project / "logs/events.jsonl"
+        before = b'{"event":"before"}\n' + b"x" * (64 * 1024 + 17)
+        event_path.write_bytes(before)
+        transaction = project_io.ProjectTransaction(self.project, "append")
+        transaction.__enter__()
+        transaction.append_bytes(
+            "logs/events.jsonl", b'{"event":"after"}\n', repair_torn_jsonl=True
+        )
+        transaction._phase = "publishing"
+        transaction._write_journal()
+        entry = transaction._journal[0]
+        with project_io.open_contained(
+            self.project, "logs/events.jsonl", flags=os.O_RDWR
+        ) as handle:
+            handle.seek(entry["repair_size"])
+            handle.truncate()
+            handle.write(b'{"event":"after"}\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        transaction._lock.__exit__(None, None, None)
+        transaction._lock = None
+
+        project_io.ProjectTransaction.recover(self.project)
+
+        self.assertEqual(before, event_path.read_bytes())
+
+    def test_recover_restores_large_append_payload_after_crash(self):
+        event_path = self.project / "logs/events.jsonl"
+        before = b'{"event":"before"}\n'
+        payload = b"y" * (64 * 1024) + b"\n"
+        event_path.write_bytes(before)
+        transaction = project_io.ProjectTransaction(self.project, "append")
+        transaction.__enter__()
+        transaction.append_bytes("logs/events.jsonl", payload)
+        transaction._phase = "publishing"
+        transaction._write_journal()
+        with project_io.open_contained(
+            self.project, "logs/events.jsonl", flags=os.O_RDWR
+        ) as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        transaction._lock.__exit__(None, None, None)
+        transaction._lock = None
+
+        project_io.ProjectTransaction.recover(self.project)
+
+        self.assertEqual(before, event_path.read_bytes())
+
+    def test_append_rejects_payload_over_journal_string_cap_before_publishing(self):
+        # T8 writer enforcement: never write a journal recovery cannot read.
+        event_path = self.project / "logs/events.jsonl"
+        event_path.write_bytes(b'{"event":"before"}\n')
+        with mock.patch.object(project_io, "MAX_JOURNAL_STRING_CHARS", 1024, create=True):
+            with self.assertRaisesRegex(ValueError, "journal"):
+                with project_io.ProjectTransaction(self.project, "append") as transaction:
+                    transaction.append_bytes("logs/events.jsonl", b"z" * 4096)
+        self.assertEqual(b'{"event":"before"}\n', event_path.read_bytes())
 
     def test_recover_rejects_malicious_journal_paths(self):
         tx_dir = self.project / "logs/transactions/1"

@@ -212,6 +212,12 @@ def _compose_page_locked(
     if not isinstance(source_artifacts, dict):
         raise TypeError("source_artifacts must be an object")
     project_dir = Path(project_dir)
+    # Recover before reading any source: a crash-leftover panel must be
+    # rolled back, not composed into the published page. The storyboard and
+    # manifest settings are caller-supplied snapshots; the CLI path recovers
+    # before reading those too. A single page is one file, so the atomic
+    # write below stays the publication mechanism (Article 6).
+    ProjectTransaction.recover(project_dir)
     page = _storyboard_page(storyboard, page_number)
     _page_layout(page)
     sources = _page_sources(project_dir, page, source_artifacts)
@@ -238,6 +244,11 @@ def compose_page(
 def _compose_all_pages_locked(project_dir: Path) -> list[Path]:
     """Compose every storyboard page in numeric order after a complete preflight."""
     project_dir = Path(project_dir)
+    # Recover before the snapshot: storyboard, manifest, and source payloads
+    # (and the digests baked into the composition cache) must describe the
+    # recovered project, not a partially published one. Transaction entry
+    # below recovers again as a no-op.
+    ProjectTransaction.recover(project_dir)
     storyboard = read_json(
         contained_project_path(project_dir, "plan/storyboard.json", must_exist=True)
     )
@@ -358,6 +369,8 @@ def main(argv: list[str] | None = None) -> int:
             paths = compose_all_pages(arguments.project_dir)
         else:
             with ProjectLock(Path(arguments.project_dir), timeout=PROJECT_OPERATION_LOCK_TIMEOUT):
+                # Recover before reading storyboard/manifest for this page.
+                ProjectTransaction.recover(Path(arguments.project_dir))
                 storyboard = read_json(
                     contained_project_path(
                         arguments.project_dir, "plan/storyboard.json", must_exist=True

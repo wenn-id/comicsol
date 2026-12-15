@@ -19,6 +19,7 @@ from .core_primitives import canonical_json_bytes
 from .input_limits import MAX_JSON_BYTES, loads_bounded_json
 from .project_io import (
     ProjectLock,
+    ProjectTransaction,
     _atomic_rename_noreplace,
     cleanup_owned_directory,
     quarantine_owned_file,
@@ -493,6 +494,13 @@ def export_handoff_archive(project_dir: Path, output_path: Path) -> dict[str, ob
         raise HandoffArchiveError("archive destination exists; export would clobber it")
 
     with ProjectLock(source):
+        # Recover before collecting members: the archive must contain the
+        # recovered project, not a partially published generation whose
+        # checksums would then describe bytes recovery rolls back.
+        try:
+            ProjectTransaction.recover(source)
+        except Exception as error:
+            raise HandoffArchiveError(f"handoff project recovery failed: {error}") from error
         project_id, project_members = _collect_project_members(source)
         control_payloads = _archive_control_payloads(project_id, project_members)
 
