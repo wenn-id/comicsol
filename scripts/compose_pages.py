@@ -223,6 +223,9 @@ def _compose_page_locked(
     sources = _page_sources(project_dir, page, source_artifacts)
     payload = _compose_to_bytes(page, _read_source_payloads(project_dir, sources))
     output_path = project_dir / f"pages/page-{page_number:03d}.png"
+    # Single-file publication resumes project writes beside any
+    # quarantined journal, exactly like transaction entry.
+    ProjectTransaction.mark_writes_resumed(project_dir)
     atomic_write_bytes(output_path, payload)
     return output_path
 

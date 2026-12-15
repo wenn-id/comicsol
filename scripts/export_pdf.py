@@ -264,6 +264,10 @@ def _export_pdf_locked(project_dir: Path, output_path: Path | None = None) -> Pa
             destination = Path(output_path)
         destination.parent.mkdir(parents=True, exist_ok=True)
         payload, _ = _render_verified_payload(destination.parent, destination.name, pages)
+        if destination.resolve(strict=False).is_relative_to(project_dir.resolve(strict=False)):
+            # Publishing into the project resumes writes beside any
+            # quarantined journal, exactly like transaction entry.
+            ProjectTransaction.mark_writes_resumed(project_dir)
         durable_atomic_write(destination, payload)
         return destination
     except PdfExportError:

@@ -39,7 +39,13 @@ Everything a caller can place inside the project root is untrusted, so the engin
 
 ### Project-directory trust boundary
 
-A project directory on disk is trusted local state for journal integrity: automatic recovery replays a `publishing` journal's undo, guarded per entry against intervening change, missing/damaged backups, and uncorroborated create-undo claims, and quarantines anything it cannot safely finish. A journal supplied inside an imported handoff archive is not trusted — archive import rejects lock and transaction-journal members outright. Do not open a project directory copied from an untrusted source and expect recovery to distinguish its journals from genuine crash debris; import it through the handoff archive path instead.
+A project directory on disk is trusted local state for journal integrity. The recovery guarantees depend on the runtime and journal format:
+
+- Python recovery replays only a `publishing` journal (`staging` published nothing; `rolled_back`/`committed` are terminal and only cleaned up). For journals carrying SHA-256 digests — every journal the current Python writer produces — undo is guarded per entry against intervening change and missing/damaged backups. A create-undo additionally requires a staged or evidence file corroborating the journal, so a supplied journal alone never deletes a file. Anything Python recovery cannot safely finish is quarantined with its backups preserved, and once project writes resume beside a quarantined journal, re-arming it can only complete no-op undo.
+- Legacy Python journals without digests skip the intervening-change and backup-integrity checks during ordinary recovery before writes resume, because their provenance cannot be verified; the writes-resumed restriction above still applies to them.
+- Native (Rust) recovery also replays only `publishing` journals, honours the writes-resumed marker by leaving the journal untouched, and requires staged/evidence corroboration for a create-undo. It does not have the Python digest guards or quarantine: a malformed or unreadable journal is left in place without undo, and a replacement restore is not checked against intervening change. Operators who need those guarantees should let Python recovery run first.
+
+A journal supplied inside an imported handoff archive is not trusted — archive import rejects lock and transaction-journal members outright. Do not open a project directory copied from an untrusted source and expect recovery to distinguish a fully fabricated journal (with corroborating staged/backup/evidence files) from genuine crash debris; import it through the handoff archive path instead.
 
 ### Narrative field limits and hygiene
 

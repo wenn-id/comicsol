@@ -74,6 +74,33 @@ def plant_journal(project: Path, entries: list[tuple[str, bytes, bytes]]) -> Non
     )
 
 
+def plant_quarantined_journal(project: Path, relative: str, original: bytes, staged: bytes) -> Path:
+    """Leave a quarantined publishing journal for one replacement target."""
+    tx_dir = project / "logs/transactions/1"
+    tx_dir.mkdir(parents=True, exist_ok=True)
+    name = Path(relative).name
+    (tx_dir / f"backup-001-{name}").write_bytes(original)
+    (tx_dir / "journal.quarantined.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "operation": "interrupted",
+                "phase": "publishing",
+                "targets": [
+                    {
+                        "path": relative,
+                        "backup": f"logs/transactions/1/backup-001-{name}",
+                        "staged": f"logs/transactions/1/staged-001-{name}",
+                        "backup_sha256": hashlib.sha256(original).hexdigest(),
+                        "staged_sha256": hashlib.sha256(staged).hexdigest(),
+                    }
+                ],
+            }
+        )
+    )
+    return tx_dir
+
+
 def png_bytes(color: str, size=(800, 800)) -> bytes:
     buffer = io.BytesIO()
     Image.new("RGB", size, color).save(buffer, format="PNG")
@@ -403,6 +430,90 @@ class RecoveryBeforeSnapshotTests(unittest.TestCase):
 
         self.assertNotIn("Partial Title", report.read_text("utf-8"))
         self.assertNotEqual("Partial Title", read_json(project / "project.json").get("title"))
+
+    def test_handoff_export_does_not_delete_manifest_for_crafted_journal(self):
+        # Round 4: the handoff export path (not only guarded PDF export)
+        # must preserve the manifest when a supplied journal declares it a
+        # create-undo without corroborating staged/evidence files.
+        from comic_sol_product.engine.handoff_archive import HandoffArchiveError
+        from tests.test_handoff_archive import _prepared_project
+
+        project = _prepared_project(self)
+        original = (project / "project.json").read_bytes()
+        tx_dir = project / "logs/transactions/1"
+        tx_dir.mkdir(parents=True, exist_ok=True)
+        (tx_dir / "journal.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": "1.0",
+                    "operation": "crafted",
+                    "phase": "publishing",
+                    "targets": [
+                        {
+                            "path": "project.json",
+                            "backup": None,
+                            "staged": "logs/transactions/1/staged-001-project.json",
+                            "staged_sha256": hashlib.sha256(original).hexdigest(),
+                        }
+                    ],
+                }
+            )
+        )
+        archive = self.root / "handoff.comic-sol-handoff"
+        with self.assertRaises(HandoffArchiveError):
+            export_handoff_archive(project, archive)
+        self.assertEqual(original, (project / "project.json").read_bytes())
+        self.assertFalse(archive.exists())
+
+    def test_single_page_compose_marks_quarantined_journal_writes_resumed(self):
+        # Round 4: single-file publication is a write resuming beside a
+        # quarantined journal, exactly like transaction entry; re-arming
+        # the journal afterwards must not restore the old backup over the
+        # newly composed page even when the bytes match the staged digest.
+        project, storyboard, settings = self._compose_project()
+        path = compose_page(project, 1, storyboard, settings, {})
+        composed = path.read_bytes()
+        tx_dir = plant_quarantined_journal(project, "pages/page-001.png", b"old-page", composed)
+
+        compose_page(project, 1, storyboard, settings, {})
+
+        self.assertTrue((tx_dir / "writes-resumed").is_file())
+        (tx_dir / "journal.quarantined.json").rename(tx_dir / "journal.json")
+        with self.assertRaisesRegex(Exception, "writes resumed"):
+            ProjectTransaction.recover(project)
+        self.assertEqual(composed, path.read_bytes())
+
+    def test_single_file_publishers_mark_quarantined_journals(self):
+        # Round 4 sibling sweep: standalone export, explicit-path report,
+        # page-quality record, and typography preflight all publish single
+        # files without transaction entry, so each must mark quarantined
+        # journals writes-resumed before publishing into the project.
+        from comic_sol_product.engine.typography import write_typography_preflight
+
+        project = self._fixture_project(publish_qa=True)
+        tx_dir = plant_quarantined_journal(
+            project, "pages/page-001.png", b"old-page", b"staged-page"
+        )
+        export_pdf(project)
+        self.assertTrue((tx_dir / "writes-resumed").is_file())
+
+        (tx_dir / "writes-resumed").unlink()
+        render_report(project, project / "qa/custom-report.md")
+        self.assertTrue((tx_dir / "writes-resumed").is_file())
+
+        project = self.root / "quality"
+        project.mkdir()
+        tx_dir = plant_quarantined_journal(project, "qa/pages/page-001.json", b"old", b"staged")
+        write_page_quality_record(project, 1, {"kind": "page-qa", "marker": "new"})
+        self.assertTrue((tx_dir / "writes-resumed").is_file())
+
+        project = self.root / "typography"
+        (project / "panels/p01-01").mkdir(parents=True)
+        tx_dir = plant_quarantined_journal(
+            project, "panels/p01-01/typography.json", b"old", b"staged"
+        )
+        write_typography_preflight(project, "p01-01", {"kind": "preflight"})
+        self.assertTrue((tx_dir / "writes-resumed").is_file())
 
     def test_handoff_archive_recovers_before_collecting_members(self):
         from tests.test_handoff_archive import _prepared_project

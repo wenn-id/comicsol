@@ -645,6 +645,10 @@ def _render_report_locked(project_dir: Path, output_path: Path | None = None) ->
 
     if output_path is not None:
         destination = Path(output_path)
+        if destination.resolve(strict=False).is_relative_to(project_dir.resolve(strict=False)):
+            # Publishing into the project resumes writes beside any
+            # quarantined journal, exactly like transaction entry.
+            ProjectTransaction.mark_writes_resumed(project_dir)
         atomic_write_bytes(destination, report_bytes)
         return destination
 

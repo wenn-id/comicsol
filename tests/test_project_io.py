@@ -1513,7 +1513,9 @@ class ProjectTransactionTests(unittest.TestCase):
         (tx_dir / "backup-002-page-001.png").rmdir()
         (tx_dir / "backup-002-page-001.png").write_bytes(b"old-one")
         quarantined[0].rename(tx_dir / "journal.json")
-        with self.assertRaisesRegex(project_io.ProjectRecoveryError, "page-001.png.*changed since"):
+        with self.assertRaisesRegex(
+            project_io.ProjectRecoveryError, "page-001.png.*writes resumed"
+        ):
             project_io.ProjectTransaction.recover(self.project)
         self.assertEqual(before + b'{"event":"newer"}\n', event_path.read_bytes())
         self.assertEqual(b"newer-page", (self.project / "pages/page-001.png").read_bytes())
@@ -1784,6 +1786,153 @@ class ProjectTransactionTests(unittest.TestCase):
             project_io.ProjectTransaction.recover(self.project)
         self.assertEqual(b'{"project_id":"demo"}', (self.project / "project.json").read_bytes())
         self.assertTrue(list(tx_dir.glob("journal.quarantined*.json")))
+
+    def test_quarantined_append_replay_refuses_torn_tail_prefix(self):
+        # Round 4: after writes resume, a suffix that is a strict prefix of
+        # the original torn tail can be a later repaired event, not partial
+        # rollback; replay must not rewrite it as the old torn tail.
+        event_path = self.project / "logs/events.jsonl"
+        before = b'{"event":"before"}\n'
+        torn_tail = b'{"x":1}bad'
+        payload = b'{"event":"appended"}\n'
+        event_path.write_bytes(before + torn_tail)
+        (self.project / "pages/page-001.png").write_bytes(b"partial")
+        tx_dir = self._write_journal(
+            1,
+            [
+                {
+                    "operation": "append",
+                    "path": "logs/events.jsonl",
+                    "original_exists": True,
+                    "original_size": len(before) + len(torn_tail),
+                    "repair_size": len(before),
+                    "original_tail": base64.b64encode(torn_tail).decode("ascii"),
+                    "payload": base64.b64encode(payload).decode("ascii"),
+                },
+                {
+                    "path": "pages/page-001.png",
+                    "backup": "logs/transactions/1/backup-002-page-001.png",
+                    "staged": "logs/transactions/1/staged-002-page-001.png",
+                    "backup_sha256": hashlib.sha256(b"old-one").hexdigest(),
+                    "staged_sha256": hashlib.sha256(b"partial").hexdigest(),
+                },
+            ],
+        )
+        (tx_dir / "backup-002-page-001.png").mkdir()
+        with self.assertRaises(project_io.ProjectRecoveryError):
+            project_io.ProjectTransaction.recover(self.project)
+        self.assertEqual(before + torn_tail, event_path.read_bytes())
+        quarantined = list(tx_dir.glob("journal.quarantined*.json"))
+        self.assertEqual(1, len(quarantined))
+
+        # A later transaction repairs the torn tail and appends {"x":1},
+        # a strict prefix of the quarantined journal's original tail.
+        with project_io.ProjectTransaction(self.project, "newer") as transaction:
+            transaction.append_bytes("logs/events.jsonl", b'{"x":1}', repair_torn_jsonl=True)
+        self.assertEqual(before + b'{"x":1}', event_path.read_bytes())
+
+        # Repair the backup and target so replay reaches the append guard.
+        (tx_dir / "backup-002-page-001.png").rmdir()
+        (tx_dir / "backup-002-page-001.png").write_bytes(b"old-one")
+        (self.project / "pages/page-001.png").write_bytes(b"old-one")
+        quarantined[0].rename(tx_dir / "journal.json")
+        with self.assertRaisesRegex(project_io.ProjectRecoveryError, "writes resumed"):
+            project_io.ProjectTransaction.recover(self.project)
+        self.assertEqual(before + b'{"x":1}', event_path.read_bytes())
+
+    def test_writes_resumed_refuses_legacy_replacement_replay(self):
+        # Round 4: a digestless legacy journal cannot verify the target, so
+        # after writes resume its backup must not be installed over a newer
+        # page; the backup is preserved for manual reconciliation.
+        (self.project / "pages/page-001.png").write_bytes(b"partial")
+        tx_dir = self._write_journal(
+            1,
+            [
+                {
+                    "path": "pages/page-001.png",
+                    "backup": "logs/transactions/1/backup-001-page-001.png",
+                    "staged": "logs/transactions/1/staged-001-page-001.png",
+                },
+                {
+                    "path": "pages/page-002.png",
+                    "backup": "logs/transactions/1/backup-002-page-002.png",
+                    "staged": "logs/transactions/1/staged-002-page-002.png",
+                    "backup_sha256": hashlib.sha256(b"old-two").hexdigest(),
+                    "staged_sha256": hashlib.sha256(b"partial-two").hexdigest(),
+                },
+            ],
+            files={"backup-001-page-001.png": b"old-one"},
+        )
+        (self.project / "pages/page-002.png").write_bytes(b"partial-two")
+        (tx_dir / "backup-002-page-002.png").mkdir()
+        with self.assertRaises(project_io.ProjectRecoveryError):
+            project_io.ProjectTransaction.recover(self.project)
+        self.assertEqual(b"old-one", (self.project / "pages/page-001.png").read_bytes())
+        quarantined = list(tx_dir.glob("journal.quarantined*.json"))
+        self.assertEqual(1, len(quarantined))
+
+        with project_io.ProjectTransaction(self.project, "newer") as transaction:
+            transaction.stage_bytes("pages/page-001.png", b"newer-page")
+
+        # Repair the second backup so replay reaches the legacy entry, and
+        # put the legacy target back at bytes a blind restore would replace.
+        (tx_dir / "backup-002-page-002.png").rmdir()
+        (tx_dir / "backup-002-page-002.png").write_bytes(b"old-two")
+        (self.project / "pages/page-002.png").write_bytes(b"old-two")
+        # The first rollback consumed the legacy backup; the operator
+        # repairs it before re-arming, as in the reported sequence.
+        (tx_dir / "backup-001-page-001.png").write_bytes(b"old-one")
+        quarantined[0].rename(tx_dir / "journal.json")
+        with self.assertRaisesRegex(project_io.ProjectRecoveryError, "writes resumed"):
+            project_io.ProjectTransaction.recover(self.project)
+        self.assertEqual(b"newer-page", (self.project / "pages/page-001.png").read_bytes())
+        self.assertEqual(b"old-one", (tx_dir / "backup-001-page-001.png").read_bytes())
+
+    def test_interrupted_create_rename_recovers_by_deleting_created_file(self):
+        # Round 4: commit moves the staged file into place, so recovery
+        # needs independent evidence that survives the rename to undo a
+        # newly created file after a crash before the commit marker.
+        transaction = project_io.ProjectTransaction(self.project, "composition")
+        transaction.__enter__()
+        transaction.stage_bytes("pages/page-003.png", b"created-page")
+        transaction._phase = "publishing"
+        transaction._write_journal()
+        staged = contained_project_path(
+            self.project, transaction._journal[0]["staged"], must_exist=True
+        )
+        os.replace(staged, self.project / "pages/page-003.png")
+        tx_dir = transaction._dir
+        transaction._lock.__exit__(None, None, None)
+        transaction._lock = None
+
+        project_io.ProjectTransaction.recover(self.project)
+
+        self.assertFalse((self.project / "pages/page-003.png").exists())
+        self.assertFalse(tx_dir.exists())
+
+    def test_failed_restage_keeps_previous_staged_payload(self):
+        # Round 4: restaging C over B must not replace B's staged file
+        # before the journal entry is updated; if the restage write fails
+        # after its rename, a later commit still publishes B.
+        with project_io.ProjectTransaction(self.project, "composition") as transaction:
+            transaction.stage_bytes("pages/page-001.png", b"bee")
+            real_fsync_directory = project_io.fsync_directory
+            raised = False
+
+            def fail_once(path):
+                nonlocal raised
+                if not raised:
+                    raised = True
+                    raise OSError("injected fsync failure")
+                return real_fsync_directory(path)
+
+            with (
+                mock.patch.object(project_io, "fsync_directory", side_effect=fail_once),
+                self.assertRaisesRegex(OSError, "injected fsync failure"),
+            ):
+                transaction.stage_bytes("pages/page-001.png", b"cee")
+            self.assertTrue(raised)
+        self.assertEqual(b"bee", (self.project / "pages/page-001.png").read_bytes())
 
     def test_nested_transaction_recovers_abandoned_inner_journal(self):
         # Round 3 T3: a live outer transaction does not prove every journal

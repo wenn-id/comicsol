@@ -1105,6 +1105,9 @@ def _write_page_quality_record_locked(
     # its backup back over the record written here.
     ProjectTransaction.recover(project_dir)
     destination = contained_project_path(project_dir, f"qa/pages/{_page_id(page_number)}.json")
+    # Single-file publication resumes project writes beside any
+    # quarantined journal, exactly like transaction entry.
+    ProjectTransaction.mark_writes_resumed(project_dir)
     atomic_write_json(destination, dict(record))
     return destination
 

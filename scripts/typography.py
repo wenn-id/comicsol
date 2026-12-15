@@ -22,7 +22,12 @@ from .font_coverage import (
     script_for_codepoint,
     shaping_policy,
 )
-from .project_io import contained_project_path
+from .project_io import (
+    PROJECT_OPERATION_LOCK_TIMEOUT,
+    ProjectLock,
+    ProjectTransaction,
+    contained_project_path,
+)
 
 
 SUPPORTED_STYLES = ("regular", "bold")
@@ -458,6 +463,12 @@ def write_typography_preflight(
     """Write typography preflight evidence for a project."""
     if re.fullmatch(r"p[0-9]{2}-[0-9]{2}", panel_id) is None:
         raise ValueError("invalid panel ID")
-    destination = contained_project_path(Path(project_dir), f"panels/{panel_id}/typography.json")
-    atomic_write_json(destination, dict(result))
+    project_dir = Path(project_dir)
+    destination = contained_project_path(project_dir, f"panels/{panel_id}/typography.json")
+    # Publish under the project lock after recovery, marking quarantined
+    # journals writes-resumed like every other project writer.
+    with ProjectLock(project_dir, timeout=PROJECT_OPERATION_LOCK_TIMEOUT):
+        ProjectTransaction.recover(project_dir)
+        ProjectTransaction.mark_writes_resumed(project_dir)
+        atomic_write_json(destination, dict(result))
     return destination

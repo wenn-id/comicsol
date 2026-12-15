@@ -52,10 +52,11 @@ MAX_TRANSACTION_ID = 10**19 - 1
 # canonical IDs up to the u64 maximum so such a journal is never silently
 # skipped; new allocations still stop at MAX_TRANSACTION_ID.
 MAX_EXISTING_TRANSACTION_ID = 2**64 - 1
-# Marker dropped into a quarantined transaction directory when a later
-# transaction starts (writes resume). Its presence disables blind replay:
-# renaming the quarantined journal back after that point may only finish
-# undo that is provably not over newer work.
+# Marker dropped into a quarantined transaction directory when project
+# writes resume (a later transaction starts, or a single-file publisher
+# publishes into the project). Its presence disables blind replay: renaming
+# the quarantined journal back after that point may only complete undo
+# that changes no target bytes.
 _WRITES_RESUMED_MARKER = "writes-resumed"
 
 
@@ -1114,13 +1115,30 @@ class ProjectTransaction:
             raise
 
     @staticmethod
+    def mark_writes_resumed(project_dir: Path) -> None:
+        """Record that project writes are resuming beside quarantined journals.
+
+        Every project writer that does not start a transaction (single-file
+        atomic publication) must call this under the project lock, after
+        recovery and before publishing, so a quarantined journal re-armed
+        later cannot undo the new bytes. Read-only operations must not call
+        it: merely inspecting a project does not resume writes. The lock is
+        re-entrant, so callers already holding it are unaffected.
+        """
+        project_dir = Path(project_dir)
+        with ProjectLock(project_dir):
+            base = contained_project_path(project_dir, "logs/transactions")
+            ProjectTransaction._mark_quarantined_writes_resumed(base)
+
+    @staticmethod
     def _mark_quarantined_writes_resumed(base: Path) -> None:
         """Record that writes resumed beside quarantined journals.
 
         After this marker exists, renaming a quarantined journal back to
         ``journal.json`` can no longer blindly replay undo: content checks
         cannot distinguish the transaction's own bytes from a later commit
-        of identical bytes, so replay refuses anything ambiguous.
+        of identical bytes, so replay only completes no-op undo and
+        refuses anything that would change a target.
         """
         if not base.is_dir():
             return
@@ -1177,6 +1195,38 @@ class ProjectTransaction:
             raise ValueError(f"path '{relative}' must be a regular file")
         return canonical, resolved, True
 
+    def _restage_bytes(self, existing: dict, name: str, payload: bytes) -> None:
+        """Coalesce a repeated replacement into its existing journal entry.
+
+        Keeps the first backup (the pre-transaction bytes) and publishes
+        only the last payload, so recovery has one unambiguous replacement
+        to undo instead of reporting a false conflict on the intermediate
+        bytes. The new payload goes to a fresh staged path and the entry
+        is updated only after that write succeeds: a restage that fails
+        after its rename must leave the previous staged payload (and the
+        digest recorded for it) as what a later commit publishes.
+        """
+        assert self._dir is not None
+        suffix = 2
+        while True:
+            staged_name = f"staged-r{suffix:03d}-{name}"
+            evidence_name = f"evidence-r{suffix:03d}-{name}"
+            if not (self._dir / staged_name).exists() and not (self._dir / evidence_name).exists():
+                break
+            suffix += 1
+        updated = dict(existing)
+        updated["staged"] = f"logs/transactions/{self._id}/{staged_name}"
+        updated["staged_sha256"] = hashlib.sha256(payload).hexdigest()
+        if existing.get("backup") is None:
+            updated["evidence"] = f"logs/transactions/{self._id}/{evidence_name}"
+        self._check_journal_limits(
+            [updated if entry is existing else entry for entry in self._journal]
+        )
+        durable_atomic_write(self._dir / staged_name, payload)
+        if existing.get("backup") is None:
+            durable_atomic_write(self._dir / evidence_name, payload)
+        existing.update(updated)
+
     def stage_bytes(self, relative: str, payload: bytes) -> None:
         """Back up old destination (if any) and store staged payload under the
         transaction directory, recording an entry in the in-memory journal."""
@@ -1195,23 +1245,12 @@ class ProjectTransaction:
             None,
         )
         if existing is not None:
-            # Coalesce repeated replacements: keep the first backup (the
-            # pre-transaction bytes) and publish only the last payload, so
-            # recovery has one unambiguous replacement to undo instead of
-            # reporting a false conflict on the intermediate bytes.
-            updated = dict(existing)
-            updated["staged_sha256"] = hashlib.sha256(payload).hexdigest()
-            self._check_journal_limits(
-                [updated if entry is existing else entry for entry in self._journal]
-            )
-            durable_atomic_write(
-                contained_project_path(self.project_dir, existing["staged"]), payload
-            )
-            existing["staged_sha256"] = updated["staged_sha256"]
+            self._restage_bytes(existing, path.name, payload)
             return
         index = len(self._journal) + 1
         backup_name = f"backup-{index:03d}-{path.name}"
         staged_name = f"staged-{index:03d}-{path.name}"
+        evidence_name = f"evidence-{index:03d}-{path.name}"
         backup_path = self._dir / backup_name
         staged_path = self._dir / staged_name
         backup_payload = read_contained_bytes(self.project_dir, relative) if exists else None
@@ -1226,10 +1265,20 @@ class ProjectTransaction:
             ),
             "staged_sha256": hashlib.sha256(payload).hexdigest(),
         }
+        if not exists:
+            # A create has no backup, and commit moves the staged file into
+            # place, so an independent evidence copy is the only
+            # corroboration that survives the rename for recovery to undo
+            # the creation after a crash. Without it, recovery must refuse
+            # to delete on the journal's claim alone (crafted journals
+            # supplied with a copied project have neither file).
+            entry["evidence"] = f"logs/transactions/{self._id}/{evidence_name}"
         self._check_journal_limits([*self._journal, entry])
         if backup_payload is not None:
             durable_atomic_write(backup_path, backup_payload)
         durable_atomic_write(staged_path, payload)
+        if not exists:
+            durable_atomic_write(self._dir / evidence_name, payload)
         self._journal.append(entry)
 
     @staticmethod
@@ -1399,10 +1448,11 @@ class ProjectTransaction:
             ) as handle:
                 handle.seek(entry["repair_size"])
                 suffix = handle.read(suffix_size)
-                if writes_resumed and not (
-                    suffix == original_tail
-                    or (original_tail.startswith(suffix) and not payload.startswith(suffix))
-                ):
+                if writes_resumed and suffix != original_tail:
+                    # Only an already-restored tail is a no-op. A strict
+                    # prefix of the tail (or of the payload) can equally be
+                    # a later repair/append of those bytes, so restoring
+                    # the tail over it would corrupt newer work.
                     raise ValueError(
                         f"append target '{entry['path']}' cannot be rolled "
                         "back after writes resumed beside its quarantined "
@@ -1550,6 +1600,11 @@ class ProjectTransaction:
                 raise ValueError(f"journal entry {field} is not a string")
             if not cls._is_transaction_member(value, tid, prefix):
                 raise ValueError(f"recovery {field} '{value}' is outside its transaction directory")
+        evidence = entry.get("evidence")
+        if evidence is not None and not (
+            isinstance(evidence, str) and cls._is_transaction_member(evidence, tid, "evidence-")
+        ):
+            raise ValueError(f"recovery evidence '{evidence}' is outside its transaction directory")
         for field in ("backup_sha256", "staged_sha256"):
             value = entry.get(field)
             if value is not None and not (
@@ -1564,7 +1619,6 @@ class ProjectTransaction:
         entry: dict,
         *,
         writes_resumed: bool = False,
-        from_recovery: bool = False,
     ) -> None:
         """Roll back one validated journal entry (replace or append).
 
@@ -1575,12 +1629,15 @@ class ProjectTransaction:
         recorded digest before it is installed. Anything else is
         intervening newer work, a missing/damaged backup, or incomplete
         evidence, and is preserved and reported. A create-undo
-        (``backup: null``) deletes only bytes matching the staged digest,
-        and during recovery only when the staged file still corroborates
-        the journal; a supplied journal alone never deletes a file.
-        After writes resumed beside a quarantined journal, ambiguous
-        replay (including identical later bytes) is refused outright.
-        Legacy journals without digests keep the previous behaviour,
+        (``backup: null``) deletes only bytes matching the staged digest
+        and only when a staged or evidence file still corroborates the
+        journal (the evidence copy survives commit moving the staged file
+        into place); a supplied journal alone never deletes a file.
+        After writes resumed beside a quarantined journal, replay only
+        completes undo that changes no target bytes and refuses the rest,
+        including identical later bytes and digestless legacy entries
+        whose destination cannot be verified. Legacy journals without
+        digests keep the previous behaviour only before writes resume,
         since their provenance cannot be checked.
         """
         if entry.get("operation") == "append":
@@ -1605,7 +1662,7 @@ class ProjectTransaction:
             try:
                 backup_metadata = backup.lstat()
             except FileNotFoundError as error:
-                if backup_sha256 is None:
+                if backup_sha256 is None and not writes_resumed:
                     # Legacy journal: already restored by an earlier
                     # rollback attempt that crashed before cleanup.
                     return
@@ -1622,7 +1679,10 @@ class ProjectTransaction:
                     f"recovery backup '{backup_path}' does not match its "
                     "recorded digest; refusing to install damaged bytes"
                 )
-            if writes_resumed and current_sha256 == staged_sha256 and staged_sha256:
+            if writes_resumed:
+                if current_sha256 == actual_backup_sha256:
+                    # Already restored; replay is a no-op.
+                    return
                 raise ValueError(
                     f"recovery target '{entry['path']}' cannot be rolled "
                     "back after writes resumed beside its quarantined "
@@ -1643,20 +1703,32 @@ class ProjectTransaction:
                     "after writes resumed beside its quarantined journal; "
                     "refusing to delete possibly newer work"
                 )
-            staged_path = contained_project_path(self.project_dir, entry["staged"])
-            try:
-                staged_metadata = staged_path.lstat()
-            except FileNotFoundError:
-                staged_metadata = None
-            if from_recovery and (
-                staged_metadata is None or not stat.S_ISREG(staged_metadata.st_mode)
-            ):
+            corroboration_sha256 = None
+            for field in ("staged", "evidence"):
+                relative = entry.get(field)
+                if not relative:
+                    continue
+                candidate = contained_project_path(self.project_dir, relative)
+                try:
+                    candidate_metadata = candidate.lstat()
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(candidate_metadata.st_mode):
+                    corroboration_sha256 = self._contained_sha256(relative)
+                    break
+            if corroboration_sha256 is None:
                 raise ValueError(
-                    f"recovery staged file '{entry['staged']}' is missing; "
-                    f"refusing to delete '{entry['path']}' on the journal's "
+                    f"recovery staged/evidence file for '{entry['path']}' "
+                    "is missing; refusing to delete it on the journal's "
                     "claim alone"
                 )
-            expected_sha256 = staged_sha256 or self._contained_sha256(entry["staged"])
+            if staged_sha256 is not None and corroboration_sha256 != staged_sha256:
+                raise ValueError(
+                    f"recovery staged/evidence file for '{entry['path']}' "
+                    "does not match its recorded digest; refusing to "
+                    "delete on uncorroborated evidence"
+                )
+            expected_sha256 = staged_sha256 or corroboration_sha256
             if expected_sha256 is not None and current_sha256 != expected_sha256:
                 raise ValueError(
                     f"recovery target '{entry['path']}' changed since the "
@@ -1854,9 +1926,10 @@ class ProjectTransaction:
         project forever while never deleting the evidence: renaming the
         quarantined file back to ``journal.json`` re-arms recovery manually,
         and replay is guarded per entry against intervening change. Once a
-        later transaction has started beside the quarantined journal
-        (writes resumed), ambiguous replay is refused outright, including
-        a later commit of identical bytes. ``staging`` journals published
+        project writes have resumed beside the quarantined journal
+        (a later transaction or single-file publication), replay only
+        completes no-op undo and refuses the rest, including a later
+        commit of identical bytes. ``staging`` journals published
         nothing and terminal ``rolled_back``/``committed`` journals already
         finished, so those are only cleaned up, never replayed.
         """
@@ -2122,7 +2195,6 @@ class ProjectTransaction:
                     recovery._rollback_entry(
                         entry,
                         writes_resumed=writes_resumed,
-                        from_recovery=True,
                     )
                 except Exception as error:
                     errors.append(f"transaction {tid} target {entry['path']}: {error}")
