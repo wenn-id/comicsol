@@ -34,7 +34,7 @@ pub fn publish(project: &LockedProject, operation: &str, changes: Vec<Change>) -
         project_fs::sync_directory(&logs)?;
     }
     let base = project_fs::open_dir(&logs, name)?;
-    mark_quarantined_writes_resumed(&base)?;
+    mark_quarantined_writes_resumed(&base, project_fs::sync_directory)?;
     let id = project_fs::names(&base)?
         .iter()
         .filter_map(|name| name.to_str()?.trim().parse::<u64>().ok())
@@ -72,7 +72,10 @@ pub fn publish(project: &LockedProject, operation: &str, changes: Vec<Change>) -
 /// Record that native writes are resuming beside quarantined journals,
 /// matching Python transaction entry: re-arming such a journal later may
 /// only complete no-op undo, never undo work published here.
-fn mark_quarantined_writes_resumed(base: &File) -> Result<()> {
+fn mark_quarantined_writes_resumed(
+    base: &File,
+    mut sync: impl FnMut(&File) -> io::Result<()>,
+) -> Result<()> {
     for name in project_fs::names(base)? {
         let Ok(tx) = project_fs::open_dir(base, Path::new(&name)) else {
             continue;
@@ -83,15 +86,16 @@ fn mark_quarantined_writes_resumed(base: &File) -> Result<()> {
                 .to_str()
                 .is_some_and(|child| child.starts_with("journal.quarantined") && child.ends_with(".json"))
         });
-        if quarantined
-            && project_fs::metadata(&tx, Path::new("writes-resumed"))?.is_none()
-        {
+        if !quarantined {
+            continue;
+        }
+        if project_fs::metadata(&tx, Path::new("writes-resumed"))?.is_none() {
             let mut marker = write_new(&tx, "writes-resumed")?;
             marker.write_all(b"writes resumed after quarantine\n")?;
             marker.sync_all()?;
-            drop(marker);
-            project_fs::sync_directory(&tx)?;
         }
+        // A previous attempt may have created the marker but failed this sync.
+        sync(&tx)?;
     }
     Ok(())
 }
@@ -530,7 +534,60 @@ mod tests {
             )
             .is_err()
         );
-        assert_eq!(before, fs::read(path.join("logs/events.jsonl")).unwrap());
+        assert_eq!(
+            before.as_slice(),
+            fs::read(path.join("logs/events.jsonl")).unwrap()
+        );
+    }
+
+    #[test]
+    fn retry_syncs_existing_marker_after_directory_sync_failure() {
+        let fixture = Fixture::new();
+        let path = &fixture.0;
+        let tx = path.join("logs/transactions/1");
+        fs::create_dir_all(&tx).unwrap();
+        fs::write(tx.join("journal.quarantined.json"), b"{}").unwrap();
+        fs::write(path.join("project.json"), b"old").unwrap();
+        let project = LockedProject::open(path, true).unwrap();
+        let logs = project_fs::open_dir(project.root(), Path::new("logs")).unwrap();
+        let base = project_fs::open_dir(&logs, Path::new("transactions")).unwrap();
+        let mut attempts = 0;
+        let mut sync = |dir: &File| {
+            assert!(tx.join("writes-resumed").is_file());
+            attempts += 1;
+            if attempts == 1 {
+                return Err(io::Error::other("marker sync failed"));
+            }
+            project_fs::sync_directory(dir)
+        };
+        assert!(mark_quarantined_writes_resumed(&base, &mut sync).is_err());
+        mark_quarantined_writes_resumed(&base, &mut sync).unwrap();
+        assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn absent_create_target_needs_no_evidence_on_retry() {
+        for parent_exists in [true, false] {
+            let fixture = Fixture::new();
+            let path = &fixture.0;
+            fs::write(path.join("project.json"), b"old").unwrap();
+            if parent_exists {
+                fs::create_dir_all(path.join("pages")).unwrap();
+            }
+            plant_journal(
+                path,
+                "publishing",
+                vec![json!({
+                    "path": "pages/page-001.png",
+                    "backup": null,
+                    "staged": "logs/transactions/1/staged-001",
+                })],
+                false,
+            );
+            let _project = LockedProject::open(path, true).unwrap();
+            assert!(!path.join("logs/transactions/1").exists());
+            assert!(!path.join("pages/page-001.png").exists());
+        }
     }
 
     #[test]

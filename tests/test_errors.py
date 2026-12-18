@@ -60,11 +60,17 @@ class StructuredErrorContractTests(unittest.TestCase):
 
         limit = InputResourceLimitError("the JSON string length limit of 16 characters")
         recovery = ProjectRecoveryError(["transaction 1: journal exceeds"], [limit])
-        self.assertEqual("CS-SEC-002", classify_exception(recovery).code)
+        for surface in ("cli", "mcp"):
+            with self.subTest(surface=surface, wrapped=False):
+                self.assertEqual("CS-SEC-002", classify_exception(recovery, surface=surface).code)
         try:
             raise PdfExportError(f"invalid project manifest: {recovery}") from recovery
         except PdfExportError as wrapped:
-            self.assertEqual("CS-SEC-002", classify_exception(wrapped).code)
+            for surface in ("cli", "mcp"):
+                with self.subTest(surface=surface, wrapped=True):
+                    self.assertEqual(
+                        "CS-SEC-002", classify_exception(wrapped, surface=surface).code
+                    )
 
     def test_payload_has_machine_fields_and_safe_human_rendering(self):
         error = ValueError("invalid project data")

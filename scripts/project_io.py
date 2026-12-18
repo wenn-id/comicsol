@@ -1156,9 +1156,12 @@ class ProjectTransaction:
             ):
                 continue
             marker = tx_dir / _WRITES_RESUMED_MARKER
-            if marker.exists() or marker.is_symlink():
+            if not any(tx_dir.glob("journal.quarantined*.json")):
                 continue
-            if any(tx_dir.glob("journal.quarantined*.json")):
+            if marker.exists() or marker.is_symlink():
+                # A previous rename may have succeeded before directory sync failed.
+                fsync_directory(tx_dir)
+            else:
                 durable_atomic_write(marker, b"writes resumed after quarantine\n")
 
     @staticmethod
@@ -1195,7 +1198,7 @@ class ProjectTransaction:
             raise ValueError(f"path '{relative}' must be a regular file")
         return canonical, resolved, True
 
-    def _restage_bytes(self, existing: dict, name: str, payload: bytes) -> None:
+    def _restage_bytes(self, existing: dict, payload: bytes) -> None:
         """Coalesce a repeated replacement into its existing journal entry.
 
         Keeps the first backup (the pre-transaction bytes) and publishes
@@ -1209,8 +1212,8 @@ class ProjectTransaction:
         assert self._dir is not None
         suffix = 2
         while True:
-            staged_name = f"staged-r{suffix:03d}-{name}"
-            evidence_name = f"evidence-r{suffix:03d}-{name}"
+            staged_name = f"staged-r{suffix:03d}"
+            evidence_name = f"evidence-r{suffix:03d}"
             if not (self._dir / staged_name).exists() and not (self._dir / evidence_name).exists():
                 break
             suffix += 1
@@ -1232,7 +1235,6 @@ class ProjectTransaction:
         transaction directory, recording an entry in the in-memory journal."""
         if self._dir is None:
             raise RuntimeError("transaction not started")
-        path = Path(relative)
         # Reject traversal and use one canonical path for validation and publication.
         relative, _resolved, exists = self._validated_target(relative)
         if any(
@@ -1245,12 +1247,12 @@ class ProjectTransaction:
             None,
         )
         if existing is not None:
-            self._restage_bytes(existing, path.name, payload)
+            self._restage_bytes(existing, payload)
             return
         index = len(self._journal) + 1
-        backup_name = f"backup-{index:03d}-{path.name}"
-        staged_name = f"staged-{index:03d}-{path.name}"
-        evidence_name = f"evidence-{index:03d}-{path.name}"
+        backup_name = f"backup-{index:03d}"
+        staged_name = f"staged-{index:03d}"
+        evidence_name = f"evidence-{index:03d}"
         backup_path = self._dir / backup_name
         staged_path = self._dir / staged_name
         backup_payload = read_contained_bytes(self.project_dir, relative) if exists else None
@@ -1448,7 +1450,9 @@ class ProjectTransaction:
             ) as handle:
                 handle.seek(entry["repair_size"])
                 suffix = handle.read(suffix_size)
-                if writes_resumed and suffix != original_tail:
+                if writes_resumed:
+                    if suffix == original_tail:
+                        return
                     # Only an already-restored tail is a no-op. A strict
                     # prefix of the tail (or of the payload) can equally be
                     # a later repair/append of those bytes, so restoring

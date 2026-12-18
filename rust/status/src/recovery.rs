@@ -290,6 +290,13 @@ impl Undo {
                 backup: None,
                 corroboration,
             } => {
+                let Some((parent, name)) = project_fs::target(root, path, false)? else {
+                    return Ok(());
+                };
+                let name = Path::new(name);
+                if project_fs::metadata(&parent, name)?.is_none() {
+                    return Ok(());
+                }
                 // Never delete on the journal's claim alone: a supplied
                 // journal without its staged/evidence file is not proof
                 // the target is this transaction's creation.
@@ -302,10 +309,8 @@ impl Undo {
                         "recovery staged/evidence file is missing; refusing to delete",
                     ));
                 }
-                if let Some((parent, name)) = project_fs::target(root, path, false)? {
-                    remove(&parent, Path::new(name))?;
-                    project_fs::sync_directory(&parent)?;
-                }
+                remove(&parent, name)?;
+                project_fs::sync_directory(&parent)?;
             }
             Self::Append {
                 path,

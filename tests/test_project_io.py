@@ -1218,7 +1218,7 @@ class ProjectTransactionTests(unittest.TestCase):
         real_replace = project_io.os.replace
 
         def fail_second_page(source, destination, **kwargs):
-            if Path(source).name == "staged-003-page-002.png":
+            if Path(source).name.startswith("staged-") and Path(destination).name == "page-002.png":
                 raise OSError("injected publish failure")
             return real_replace(source, destination, **kwargs)
 
@@ -1535,8 +1535,11 @@ class ProjectTransactionTests(unittest.TestCase):
                     "staged_sha256": hashlib.sha256(b"created-by-transaction").hexdigest(),
                 }
             ],
+            files={"staged-001-page-003.png": b"created-by-transaction"},
         )
-        with self.assertRaises(project_io.ProjectRecoveryError):
+        with self.assertRaisesRegex(
+            project_io.ProjectRecoveryError, "changed since the transaction"
+        ):
             project_io.ProjectTransaction.recover(self.project)
         self.assertEqual(b"newer-content", created.read_bytes())
 
@@ -1910,6 +1913,63 @@ class ProjectTransactionTests(unittest.TestCase):
         self.assertFalse((self.project / "pages/page-003.png").exists())
         self.assertFalse(tx_dir.exists())
 
+    def test_long_basename_does_not_extend_transaction_members(self):
+        relative = "pages/" + "x" * 230
+        with project_io.ProjectTransaction(self.project, "composition") as transaction:
+            transaction.stage_bytes(relative, b"first")
+            transaction.stage_bytes(relative, b"second")
+        self.assertEqual(b"second", (self.project / relative).read_bytes())
+        with project_io.ProjectTransaction(self.project, "composition") as transaction:
+            transaction.stage_bytes(relative, b"third")
+        self.assertEqual(b"third", (self.project / relative).read_bytes())
+
+    def test_retry_syncs_visible_marker_before_publication(self):
+        tx_dir = self.project / "logs/transactions/1"
+        tx_dir.mkdir(parents=True)
+        (tx_dir / "journal.quarantined.json").write_bytes(b"{}")
+        page = self.project / "pages/page-001.png"
+        attempts = 0
+        real_sync = project_io.fsync_directory
+
+        def sync(path):
+            nonlocal attempts
+            if path == tx_dir:
+                self.assertEqual(b"old-one", page.read_bytes())
+                attempts += 1
+                if attempts == 1:
+                    raise OSError("marker sync failed")
+            real_sync(path)
+
+        with mock.patch.object(project_io, "fsync_directory", side_effect=sync):
+            with self.assertRaisesRegex(OSError, "marker sync failed"):
+                with project_io.ProjectTransaction(self.project, "composition"):
+                    self.fail("transaction started before sync")
+            self.assertTrue((tx_dir / "writes-resumed").is_file())
+            with project_io.ProjectTransaction(self.project, "composition") as transaction:
+                self.assertEqual(2, attempts)
+                transaction.stage_bytes("pages/page-001.png", b"published")
+        self.assertEqual(b"published", page.read_bytes())
+
+    def test_resumed_append_undo_does_not_rewrite_restored_tail(self):
+        log = self.project / "logs/events.jsonl"
+        log.write_bytes(b"head\ntail")
+        transaction = project_io.ProjectTransaction(self.project, "append")
+        entry = {
+            "path": "logs/events.jsonl",
+            "original_exists": True,
+            "original_size": 9,
+            "repair_size": 5,
+            "original_tail": base64.b64encode(b"tail").decode("ascii"),
+            "payload": base64.b64encode(b"new\n").decode("ascii"),
+        }
+        with log.open("r+b") as handle, mock.patch.object(project_io, "open_contained") as opened:
+            tracked = mock.Mock(wraps=handle)
+            opened.return_value.__enter__.return_value = tracked
+            transaction._rollback_append(entry, writes_resumed=True)
+            tracked.truncate.assert_not_called()
+            tracked.write.assert_not_called()
+        self.assertEqual(b"head\ntail", log.read_bytes())
+
     def test_failed_restage_keeps_previous_staged_payload(self):
         # Round 4: restaging C over B must not replace B's staged file
         # before the journal entry is updated; if the restage write fails
@@ -2069,6 +2129,37 @@ class ProjectTransactionTests(unittest.TestCase):
         (self.project / f"logs/transactions/{big}").mkdir(parents=True)
         with self.assertRaisesRegex(ValueError, "exhausted"):
             project_io._find_transaction_dir(self.project / "logs/transactions")
+
+    def test_quarantine_rename_failure_preserves_journal_and_recovers_older(self):
+        for nofollow in (False, True):
+            if nofollow and not project_io._HAS_NOFOLLOW:
+                continue
+            with (
+                self.subTest(nofollow=nofollow),
+                mock.patch.object(project_io, "_HAS_NOFOLLOW", nofollow),
+            ):
+                older = self._write_journal(1, [], phase="committed")
+                tx_dir = self._write_journal(3 if nofollow else 2, [], phase="invalid")
+                journal = tx_dir / "journal.json"
+                before = journal.read_bytes()
+                with (
+                    mock.patch.object(os, "replace", side_effect=OSError("rename failed")),
+                    self.assertRaisesRegex(
+                        project_io.ProjectRecoveryError,
+                        "could not quarantine journal: rename failed",
+                    ),
+                ):
+                    project_io.ProjectTransaction.recover(self.project)
+                self.assertFalse(older.exists())
+                self.assertEqual(before, journal.read_bytes())
+                self.assertFalse(list(tx_dir.glob("journal.quarantined*.json")))
+                with self.assertRaises(project_io.ProjectRecoveryError) as result:
+                    project_io.ProjectTransaction.recover(self.project)
+                self.assertNotIn("could not quarantine", str(result.exception))
+                self.assertFalse(journal.exists())
+                quarantined = tx_dir / "journal.quarantined.json"
+                self.assertEqual(before, quarantined.read_bytes())
+                project_io.ProjectTransaction.recover(self.project)
 
     def test_quarantine_renames_journal_symlink_without_following(self):
         # Round 3 T8: on the no-O_NOFOLLOW path, quarantine must rename the
