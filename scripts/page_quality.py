@@ -1052,6 +1052,10 @@ def _build_page_quality_record_locked(
     reviewed_at: str,
 ) -> dict[str, object]:
     """Derive a page QA record from one snapshot, with the project lock held."""
+    # Recover before measuring: bindings must digest the recovered page and
+    # lettering evidence, not a partially published generation. This is the
+    # same recovery-on-read contract as `read_project_status`.
+    ProjectTransaction.recover(project_dir)
     context = _page_context(project_dir, page_number, _ArtifactSnapshots(project_dir))
     deterministic = _deterministic_checks(context)
     subjective = _reviewer_checks(visual_checks)
@@ -1097,7 +1101,13 @@ def _write_page_quality_record_locked(
     project_dir: Path, page_number: int, record: Mapping[str, object]
 ) -> Path:
     """Publish a page-QA record with the project lock held."""
+    # Recover before publishing, so a leftover journal cannot later roll
+    # its backup back over the record written here.
+    ProjectTransaction.recover(project_dir)
     destination = contained_project_path(project_dir, f"qa/pages/{_page_id(page_number)}.json")
+    # Single-file publication resumes project writes beside any
+    # quarantined journal, exactly like transaction entry.
+    ProjectTransaction.mark_writes_resumed(project_dir)
     atomic_write_json(destination, dict(record))
     return destination
 
@@ -1287,12 +1297,21 @@ def migrate_page_quality_record(project_dir: Path, page_number: int) -> dict[str
     """Run a registered page-QA migration transactionally, or fail without mutation.
 
     A record already at the current version is returned without opening a
-    transaction, so reading one never leaves a lock file or journal directory
-    behind. Otherwise the record is re-read, rebased on current artifacts, and
-    republished inside one `ProjectTransaction`, so a refused or interrupted
-    migration leaves the project byte-for-byte unchanged.
+    transaction, so reading one never leaves a journal directory behind.
+    Recovery still runs first, under the lock: the advisory read below must
+    not observe (or early-return) a partially published record. Otherwise
+    the record is re-read, rebased on current artifacts, and republished
+    inside one `ProjectTransaction`, so a refused or interrupted migration
+    leaves the project byte-for-byte unchanged.
     """
     project_dir = Path(project_dir)
+    with ProjectLock(project_dir, timeout=PROJECT_OPERATION_LOCK_TIMEOUT):
+        ProjectTransaction.recover(project_dir)
+        return _migrate_page_quality_record_locked(project_dir, page_number)
+
+
+def _migrate_page_quality_record_locked(project_dir: Path, page_number: int) -> dict[str, object]:
+    """Migrate with the project lock held and recovery already done."""
     subject_id = _page_id(page_number)
     relative = f"qa/pages/{subject_id}.json"
     current = _read_migratable_page_record(project_dir, relative, subject_id)

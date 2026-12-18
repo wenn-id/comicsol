@@ -198,6 +198,19 @@ fn main() {
     output.push_str(&format!(
         "pub const JOURNAL_SCHEMA_VERSION: &str = {journal_version:?};\n"
     ));
+    // Journal caps are generated from the canonical Python writer so native
+    // recovery reads every journal Python can publish (and vice versa).
+    for name in [
+        "MAX_JOURNAL_BYTES",
+        "MAX_JOURNAL_STRING_CHARS",
+        "MAX_JOURNAL_ENTRIES",
+    ] {
+        let value: usize = assignment(&project_io, name)
+            .split('*')
+            .map(|factor| factor.trim().parse::<usize>().expect("integer journal limit"))
+            .product();
+        output.push_str(&format!("pub const {name}: usize = {value};\n"));
+    }
     output.push_str(&format!(
         "#[cfg(windows)] pub const LOCK_BYTE_OFFSET: u32 = {lock_offset};\n"
     ));

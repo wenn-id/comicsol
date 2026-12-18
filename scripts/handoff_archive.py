@@ -19,6 +19,7 @@ from .core_primitives import canonical_json_bytes
 from .input_limits import MAX_JSON_BYTES, loads_bounded_json
 from .project_io import (
     ProjectLock,
+    ProjectTransaction,
     _atomic_rename_noreplace,
     cleanup_owned_directory,
     quarantine_owned_file,
@@ -135,7 +136,15 @@ def _regular_zip_info(name: str) -> zipfile.ZipInfo:
 
 
 def _is_excluded_project_path(relative: str) -> bool:
-    return relative == ".comic-sol.lock" or relative.startswith("logs/transactions/")
+    # Engine-owned lock/recovery state. Case-insensitive because the same
+    # archive may be imported on case-insensitive filesystems, where
+    # ``Logs/Transactions/...`` would land in the real recovery directory.
+    folded = relative.casefold()
+    return (
+        folded == ".comic-sol.lock"
+        or folded == "logs/transactions"
+        or folded.startswith("logs/transactions/")
+    )
 
 
 def _iter_project_entries(project_dir: Path) -> Iterator[tuple[str, os.stat_result]]:
@@ -485,6 +494,13 @@ def export_handoff_archive(project_dir: Path, output_path: Path) -> dict[str, ob
         raise HandoffArchiveError("archive destination exists; export would clobber it")
 
     with ProjectLock(source):
+        # Recover before collecting members: the archive must contain the
+        # recovered project, not a partially published generation whose
+        # checksums would then describe bytes recovery rolls back.
+        try:
+            ProjectTransaction.recover(source)
+        except Exception as error:
+            raise HandoffArchiveError(f"handoff project recovery failed: {error}") from error
         project_id, project_members = _collect_project_members(source)
         control_payloads = _archive_control_payloads(project_id, project_members)
 
@@ -766,6 +782,12 @@ def _stream_member_digest(bundle: zipfile.ZipFile, info: zipfile.ZipInfo) -> str
     return digest.hexdigest()
 
 
+def _reject_protected_members(project_names: set[str]) -> None:
+    for name in sorted(project_names):
+        if _is_excluded_project_path(name[len(PROJECT_MEMBER_PREFIX) :]):
+            raise HandoffArchiveError("archive contains internal project lock or recovery data")
+
+
 def _verify_open_archive(bundle: zipfile.ZipFile) -> _VerifiedArchive:
     members = _pre_scan(bundle)
     metadata = _canonical_json_member(
@@ -780,6 +802,11 @@ def _verify_open_archive(bundle: zipfile.ZipFile) -> _VerifiedArchive:
         label="checksum manifest",
     )
     project_names = {name for name in members if name.startswith(PROJECT_MEMBER_PREFIX)}
+    # Checksums are attacker-computable, so they cannot vouch for engine
+    # state: a crafted journal member would otherwise be imported and then
+    # acted on by the next status/recover call. Legitimate exports already
+    # exclude these paths, so rejecting them breaks no valid archive.
+    _reject_protected_members(project_names)
     checksums = _validate_checksum_manifest(checksum_manifest, project_names)
     if PROJECT_MEMBER_PREFIX + "project.json" not in project_names:
         raise HandoffArchiveError("archive project manifest is missing")
@@ -902,6 +929,8 @@ def _extract_member(
 ) -> None:
     relative = info.filename[len(PROJECT_MEMBER_PREFIX) :]
     normalized_project_relative_path(relative)
+    if _is_excluded_project_path(relative):
+        raise HandoffArchiveError("archive contains internal project lock or recovery data")
     _ensure_extraction_parents(staging, relative)
     digest = hashlib.sha256()
     size = 0

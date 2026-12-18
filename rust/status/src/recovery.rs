@@ -18,6 +18,7 @@ enum Undo {
     Replace {
         path: PathBuf,
         backup: Option<OsString>,
+        corroboration: Vec<OsString>,
     },
     Append {
         path: PathBuf,
@@ -68,7 +69,7 @@ pub fn recover(root: &File, _lock: &project_fs::ProjectLock) -> Result<()> {
 fn recover_one(root: &File, dir: &File, id: &str) -> Result<bool> {
     let filename = Path::new("journal.json");
     let journal = match project_fs::metadata(dir, filename) {
-        Ok(Some(meta)) if meta.is_file() => manifest::read(dir, "journal.json").ok(),
+        Ok(Some(meta)) if meta.is_file() => manifest::read_journal(dir).ok(),
         Ok(None) => return discard_unpublished(dir),
         _ => None,
     };
@@ -83,8 +84,17 @@ fn recover_one(root: &File, dir: &File, id: &str) -> Result<bool> {
     {
         return Ok(false);
     }
+    let writes_resumed =
+        project_fs::metadata(dir, Path::new("writes-resumed"))?.is_some();
     match journal.get("phase").and_then(Value::as_str) {
-        Some("staging" | "publishing" | "rolled_back") => {
+        // Only `publishing` replays undo, matching Python recovery:
+        // `staging` published nothing and `rolled_back`/`committed` are
+        // terminal, so those journals are only cleaned up below. A
+        // writes-resumed marker means project writes resumed beside a
+        // quarantined journal; native recovery has no digest guards to
+        // prove replay is a no-op, so it leaves the journal untouched
+        // for manual reconciliation instead of undoing newer work.
+        Some("publishing") if !writes_resumed => {
             if entries.iter().any(|entry| {
                 !entry.get("path").is_some_and(Value::is_string)
                     || !matches!(entry.get("operation"), None | Some(Value::Null))
@@ -103,7 +113,7 @@ fn recover_one(root: &File, dir: &File, id: &str) -> Result<bool> {
                 undo.run(root, dir)?;
             }
         }
-        Some("committed") => {}
+        Some("staging" | "rolled_back" | "committed") => {}
         _ => return Ok(false),
     }
     for child in project_fs::names(dir)? {
@@ -176,29 +186,45 @@ fn undo_for(entry: &Value, id: &str) -> Result<Undo> {
         };
         return Ok(Undo::Append { path, original });
     }
-    let backup = match entry.get("backup") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(name)) if name.is_empty() => None,
-        Some(Value::String(name)) => {
-            let name = project_fs::relative_path(name)?;
-            let prefix = Path::new("logs/transactions").join(id);
-            let file = name
-                .strip_prefix(prefix)
-                .ok()
-                .and_then(Path::file_name)
-                .filter(|_| name.components().count() == 4)
-                .filter(|name| {
-                    name.to_str()
-                        .is_some_and(|name| name.starts_with("backup-"))
-                })
-                .ok_or_else(|| {
-                    Error::boundary("security-error: recovery backup is outside its transaction")
-                })?;
-            Some(file.to_owned())
+    let member = |field: &str, prefix: &str| -> Result<Option<OsString>> {
+        match entry.get(field) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(name)) if name.is_empty() => Ok(None),
+            Some(Value::String(name)) => {
+                let name = project_fs::relative_path(name)?;
+                let base = Path::new("logs/transactions").join(id);
+                let file = name
+                    .strip_prefix(base)
+                    .ok()
+                    .and_then(Path::file_name)
+                    .filter(|_| name.components().count() == 4)
+                    .filter(|name| {
+                        name.to_str()
+                            .is_some_and(|name| name.starts_with(prefix))
+                    })
+                    .ok_or_else(|| {
+                        Error::boundary(
+                            "security-error: recovery file is outside its transaction",
+                        )
+                    })?;
+                Ok(Some(file.to_owned()))
+            }
+            _ => Err(malformed()),
         }
-        _ => return Err(malformed()),
     };
-    Ok(Undo::Replace { path, backup })
+    let backup = member("backup", "backup-")?;
+    // A create-undo needs corroboration that survives publication moving
+    // the staged file into place: the staged file itself (not yet
+    // published) or the independent evidence copy both writers now keep.
+    let corroboration = [member("staged", "staged-")?, member("evidence", "evidence-")?]
+        .into_iter()
+        .flatten()
+        .collect();
+    Ok(Undo::Replace {
+        path,
+        backup,
+        corroboration,
+    })
 }
 
 impl Undo {
@@ -227,6 +253,7 @@ impl Undo {
             Self::Replace {
                 path,
                 backup: Some(backup),
+                ..
             } => {
                 let backup = Path::new(backup);
                 if !project_fs::metadata(tx, backup)?.is_some_and(|metadata| metadata.is_file()) {
@@ -258,8 +285,34 @@ impl Undo {
                 file.sync_all()?;
                 project_fs::sync_directory(&parent)?;
             }
-            Self::Replace { path, backup: None }
-            | Self::Append {
+            Self::Replace {
+                path,
+                backup: None,
+                corroboration,
+            } => {
+                let Some((parent, name)) = project_fs::target(root, path, false)? else {
+                    return Ok(());
+                };
+                let name = Path::new(name);
+                if project_fs::metadata(&parent, name)?.is_none() {
+                    return Ok(());
+                }
+                // Never delete on the journal's claim alone: a supplied
+                // journal without its staged/evidence file is not proof
+                // the target is this transaction's creation.
+                let corroborated = corroboration.iter().any(|name| {
+                    project_fs::metadata(tx, Path::new(name))
+                        .is_ok_and(|metadata| metadata.is_some_and(|meta| meta.is_file()))
+                });
+                if !corroborated {
+                    return Err(Error::invalid(
+                        "recovery staged/evidence file is missing; refusing to delete",
+                    ));
+                }
+                remove(&parent, name)?;
+                project_fs::sync_directory(&parent)?;
+            }
+            Self::Append {
                 path,
                 original: None,
             } => {

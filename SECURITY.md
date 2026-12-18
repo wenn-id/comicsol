@@ -35,6 +35,19 @@ Everything a caller can place inside the project root is untrusted, so the engin
 - A project JSON document is at most 2 MiB of UTF-8, at most 64 levels of nesting, at most 4096 entries per array or object, and at most 65,536 characters per string. The append-only `logs/events.jsonl` log is capped at 8 MiB as a whole.
 - A raster is checked against a 128 MiB encoded-byte ceiling before decode, in addition to the existing decoded-pixel ceiling (`MAX_DECODED_PIXELS`).
 - All project reads go through the no-follow bounded readers in `scripts/project_io.py` (`read_contained_bytes`, `read_contained_json`, `read_bytes_nofollow`, `read_json_nofollow`); file size is checked before any read or decode.
+- Transaction journals inline base64 append tails/payloads, so they carry their own documented caps (64 MiB document, 16 Mi-character strings, 65,536 entries), enforced by both writers before publishing and by both recovery readers; the native limits are generated from the canonical Python constants so the runtimes cannot drift.
+
+### Project-directory trust boundary
+
+A project directory on disk is trusted local state for journal integrity. The recovery guarantees depend on the runtime and journal format:
+
+- Python recovery replays only a `publishing` journal. It cleans up `staging`, `rolled_back` and `committed` journals without undo. It quarantines unsafe journals and preserves their backups. Once project writes resume, re-arming a quarantined journal can only complete undo that leaves the targets unchanged.
+- For replacements, the current Python writer records SHA-256 digests of staged bytes and any backup. Recovery checks for intervening changes and damaged or missing backups. Deleting a file created by a replacement also requires a matching staged or evidence file.
+- For appends, Python checks the log size and suffix against the recorded payload and original tail. Ordinary rollback may remove a newly created log whose contents match a prefix of the payload. Append entries carry no digests and require no separate evidence file.
+- Legacy Python replacement entries without digests skip the intervening-change and backup-integrity checks during ordinary recovery before writes resume, because their provenance cannot be verified; the writes-resumed restriction above still applies to them.
+- Native (Rust) recovery also replays only `publishing` journals, honours the writes-resumed marker by leaving the journal untouched, and requires staged/evidence corroboration to delete a file created by a replacement. It does not have the Python digest guards or quarantine: a malformed or unreadable journal is left in place without undo, and a replacement restore is not checked against intervening change. Operators who need those guarantees should let Python recovery run first.
+
+A journal supplied inside an imported handoff archive is not trusted — archive import rejects lock and transaction-journal members outright. Do not open a project directory copied from an untrusted source and expect recovery to distinguish a fully fabricated journal (with corroborating staged/backup/evidence files) from genuine crash debris; import it through the handoff archive path instead.
 
 ### Narrative field limits and hygiene
 
