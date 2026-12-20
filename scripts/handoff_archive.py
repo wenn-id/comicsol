@@ -498,7 +498,7 @@ def export_handoff_archive(project_dir: Path, output_path: Path) -> dict[str, ob
         # recovered project, not a partially published generation whose
         # checksums would then describe bytes recovery rolls back.
         try:
-            ProjectTransaction.recover(source)
+            ProjectTransaction.recover(source, reject_quarantine=True)
         except Exception as error:
             raise HandoffArchiveError(f"handoff project recovery failed: {error}") from error
         project_id, project_members = _collect_project_members(source)

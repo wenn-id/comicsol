@@ -1601,7 +1601,7 @@ class ProjectTransactionTests(unittest.TestCase):
         self.assertTrue(all(len(name) <= 19 for name in names))
 
     def test_transaction_id_allocation_ignores_noncanonical_names(self):
-        for name in ("007", "99999999999999999999", "+5", " 9"):
+        for name in ("007", "099999999999999999999", "+5", " 9"):
             retained = self.project / "logs/transactions" / name
             retained.mkdir(parents=True)
             (retained / "unrecognized.bin").write_bytes(b"keep")
@@ -1933,7 +1933,7 @@ class ProjectTransactionTests(unittest.TestCase):
 
         def sync(path):
             nonlocal attempts
-            if path == tx_dir:
+            if path.resolve() == tx_dir.resolve():
                 self.assertEqual(b"old-one", page.read_bytes())
                 attempts += 1
                 if attempts == 1:
@@ -2129,6 +2129,15 @@ class ProjectTransactionTests(unittest.TestCase):
         (self.project / f"logs/transactions/{big}").mkdir(parents=True)
         with self.assertRaisesRegex(ValueError, "exhausted"):
             project_io._find_transaction_dir(self.project / "logs/transactions")
+
+    def test_prior_python_ids_above_u64_are_recovered_or_block_allocation(self):
+        for tid in (2**64, 99999999999999999999, 10**20):
+            with self.subTest(tid=tid):
+                tx_dir = self._write_journal(tid, [], phase="staging")
+                with self.assertRaisesRegex(ValueError, "exhausted"):
+                    project_io._find_transaction_dir(tx_dir.parent)
+                project_io.ProjectTransaction.recover(self.project)
+                self.assertFalse(tx_dir.exists())
 
     def test_quarantine_rename_failure_preserves_journal_and_recovers_older(self):
         for nofollow in (False, True):

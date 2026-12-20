@@ -517,6 +517,20 @@ class HandoffArchiveContractTests(unittest.TestCase):
             module.export_handoff_archive(project, archive)
         self.assertFalse(archive.exists())
 
+    def test_export_retry_refuses_quarantined_recovery_state(self):
+        module = _archive_api(self)
+        project = _prepared_project(self)
+        tx_dir = project / "logs/transactions/1"
+        tx_dir.mkdir(parents=True)
+        (tx_dir / "journal.json").write_bytes(b"{}")
+        destination = project.parent / "retry.comic-sol-handoff"
+        for attempt in range(2):
+            with self.subTest(attempt=attempt):
+                with self.assertRaisesRegex(module.HandoffArchiveError, "recovery failed"):
+                    module.export_handoff_archive(project, destination)
+                self.assertTrue((tx_dir / "journal.quarantined.json").is_file())
+                self.assertFalse(destination.exists())
+
     def test_export_accepts_lexically_aliased_output_parent(self):
         module = _archive_api(self)
         project = _prepared_project(self)

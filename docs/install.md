@@ -131,9 +131,20 @@ see [`docs/install-manual.md`](install-manual.md).
 
 ## Upgrade and rollback
 
-Before upgrading, stop all writers and back up each trusted project, including
-`logs/transactions/`. Run `comic-sol status PROJECT_DIR` with the previous
-runtime to finish crash recovery. Resolve recovery errors before switching.
+Before upgrading **or rolling back**, stop all writers and back up each trusted
+project, including `logs/transactions/`. For each project, run
+`comic-sol status PROJECT_DIR` with the runtime that last wrote it, while that
+runtime is still installed. Even if status succeeds, inspect every directory
+under `PROJECT_DIR/logs/transactions/` for `journal.json` and
+`journal.quarantined*.json`. Older runtimes can silently skip large journals.
+
+If status fails, inspection fails, or any such journal remains, **stop the
+switch**. Keep the project offline and preserve all recovery files. Work on a
+copy with the writing runtime, or restore a verified pre-interruption backup
+to a separate directory and reconcile later changes manually. Verify the
+recovered project and repeat both checks before allowing another runtime
+to write. If recovery is uncertain, keep the original intact for manual review.
+
 Older releases could move a staged file into place without retaining evidence.
 The new runtime cannot safely remove that file from the journal alone.
 

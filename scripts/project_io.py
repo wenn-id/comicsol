@@ -43,15 +43,9 @@ MAX_READ_BYTES = MAX_ENCODED_RASTER_BYTES
 MAX_JOURNAL_BYTES = 64 * 1024 * 1024
 MAX_JOURNAL_STRING_CHARS = 16 * 1024 * 1024
 MAX_JOURNAL_ENTRIES = 65536
-# Canonical transaction IDs are ASCII decimal, no leading zeros, at most 19
-# digits. Allocation and recovery share this one definition so an allocated
-# journal can never be one recovery silently ignores.
+# New transaction IDs stay within 19 digits. Recovery also accepts larger
+# canonical IDs from previous writers.
 MAX_TRANSACTION_ID = 10**19 - 1
-# Existing journals from previous writers may carry larger IDs: base Python
-# allocated without a cap and native Rust allocates u64. Recovery recognises
-# canonical IDs up to the u64 maximum so such a journal is never silently
-# skipped; new allocations still stop at MAX_TRANSACTION_ID.
-MAX_EXISTING_TRANSACTION_ID = 2**64 - 1
 # Marker dropped into a quarantined transaction directory when project
 # writes resume (a later transaction starts, or a single-file publisher
 # publishes into the project). Its presence disables blind replay: renaming
@@ -955,16 +949,9 @@ def _canonical_transaction_id(name: str) -> int | None:
     """Return the transaction ID for a canonical directory name, else None.
 
     Canonical form is ASCII decimal, no leading zeros/signs/whitespace.
-    Existing IDs up to the u64 maximum are recognised (previous writers
-    could allocate them); allocation separately caps new IDs.
+    Older Python writers allocated without a cap. Only new IDs are bounded.
     """
-    if (
-        name.isascii()
-        and name.isdigit()
-        and len(name) <= 20
-        and str(int(name)) == name
-        and 0 < int(name) <= MAX_EXISTING_TRANSACTION_ID
-    ):
+    if name.isascii() and name.isdigit() and not name.startswith("0"):
         return int(name)
     return None
 
@@ -1916,9 +1903,10 @@ class ProjectTransaction:
                 lock.__exit__(exc_type, exc, traceback)
 
     @staticmethod
-    def recover(project_dir: Path) -> None:
+    def recover(project_dir: Path, *, reject_quarantine: bool = False) -> None:
         """Roll back incomplete journals while holding the project lock.
 
+        Set reject_quarantine for snapshots that omit recovery evidence.
         Journals roll back newest-first, so each rollback restores the state
         the next-older journal captured. Every journal is schema-validated
         before any of its entries is acted on; a journal that is corrupt,
@@ -1961,7 +1949,7 @@ class ProjectTransaction:
                     continue
                 try:
                     journal_errors, journal_limits = ProjectTransaction._recover_journal_dir(
-                        project_dir, base, tid
+                        project_dir, base, tid, reject_quarantine=reject_quarantine
                     )
                     errors.extend(journal_errors)
                     limit_errors.extend(journal_limits)
@@ -1988,26 +1976,31 @@ class ProjectTransaction:
 
     @staticmethod
     def _recover_journal_dir(
-        project_dir: Path, base: Path, tid: int
+        project_dir: Path, base: Path, tid: int, *, reject_quarantine: bool
     ) -> tuple[list[str], list[InputResourceLimitError]]:
         """Recover one transaction directory, quarantining on failure."""
         tx_dir = base / str(tid)
         journal_path = tx_dir / "journal.json"
         try:
             metadata = tx_dir.lstat()
-        except OSError:
+        except FileNotFoundError:
             return [], []
         if (
             not stat.S_ISDIR(metadata.st_mode)
             or stat.S_ISLNK(metadata.st_mode)
             or getattr(metadata, "st_file_attributes", 0) & _REPARSE_POINT
         ):
-            if journal_path.exists():
+            if reject_quarantine or journal_path.exists():
                 return [
                     f"transaction {tid}: journal directory is not a "
                     "regular directory; refusing to act on it"
                 ], []
             return [], []
+        if reject_quarantine and any(
+            child.name.startswith("journal.quarantined") and child.name.endswith(".json")
+            for child in tx_dir.iterdir()
+        ):
+            return [f"transaction {tid}: resolve quarantined journal before export"], []
         try:
             journal_metadata = journal_path.lstat()
         except FileNotFoundError:
@@ -2023,11 +2016,12 @@ class ProjectTransaction:
             errors = [
                 f"transaction {tid}: journal.json is not a regular file; refusing to act on it"
             ]
-            quarantine_error = ProjectTransaction._quarantine_journal(project_dir, tx_dir, tid)
-            if quarantine_error is not None:
-                errors.append(quarantine_error)
-            return errors, []
-        errors, quarantine, limit_errors = ProjectTransaction._recover_one(project_dir, tx_dir, tid)
+            quarantine = True
+            limit_errors: list[InputResourceLimitError] = []
+        else:
+            errors, quarantine, limit_errors = ProjectTransaction._recover_one(
+                project_dir, tx_dir, tid
+            )
         if errors and quarantine:
             # Quarantine in place: evidence and backups stay, the journal
             # stops being retried on every later call.
