@@ -187,8 +187,8 @@ class AgentConstitutionTests(unittest.TestCase):
                 "durable_external_write": 1,
                 "replace_contained": 2,
                 "durable_atomic_write": 1,
-                "ProjectTransaction.commit": 2,
-                "ProjectTransaction.recover": 1,
+                "ProjectTransaction.commit": 1,
+                "ProjectTransaction._quarantine_journal": 2,
             },
         }
         actual_calls = {}
@@ -229,6 +229,7 @@ class AgentConstitutionTests(unittest.TestCase):
                 "test_second_publish_failure_restores_prior_set",
                 "test_recover_restores_interrupted_publishing_transaction",
                 "test_recover_restores_target_replaced_before_a_crash",
+                "test_quarantine_renames_journal_symlink_without_following",
             },
         }
         for relative, expected_methods in required_tests.items():

@@ -717,13 +717,15 @@ def derive_and_write_identity_pack(project_dir: Path) -> tuple[Path, tuple[str, 
     re-derivation; derived identity fields are always rebuilt from the bible.
     """
     project_dir = Path(project_dir)
-    bible = read_character_bible(project_dir)
-    existing = read_identity_pack(project_dir) if identity_pack_exists(project_dir) else None
-    pack = merge_authored_entries(derive_identity_pack(bible), existing)
-    issues = validate_identity_pack(pack, character_bible=bible, project_dir=project_dir)
-    if issues:
-        return project_dir / IDENTITY_PACK_PATH, issues
-    return write_identity_pack(project_dir, pack), ()
+    with ProjectTransaction(project_dir, "character-identity-pack") as transaction:
+        bible = read_character_bible(project_dir)
+        existing = read_identity_pack(project_dir) if identity_pack_exists(project_dir) else None
+        pack = merge_authored_entries(derive_identity_pack(bible), existing)
+        issues = validate_identity_pack(pack, character_bible=bible, project_dir=project_dir)
+        if issues:
+            return project_dir / IDENTITY_PACK_PATH, issues
+        transaction.stage_bytes(IDENTITY_PACK_PATH, identity_pack_bytes(pack))
+    return project_dir / IDENTITY_PACK_PATH, ()
 
 
 def check_identity_pack(project_dir: Path) -> tuple[str, ...]:

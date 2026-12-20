@@ -613,6 +613,10 @@ def _resume(project_dir: Path) -> str:
 def _render_report_locked(project_dir: Path, output_path: Path | None = None) -> Path:
     """Render structured QA sections and publish the default report atomically."""
     project_dir = Path(project_dir)
+    # Recover before the snapshot: the report and the manifest staged with
+    # it must describe the recovered project, not a partial publication
+    # that transaction entry would roll back underneath them.
+    ProjectTransaction.recover(project_dir)
     manifest = read_project_manifest(project_dir / "project.json", normalize_legacy=False)
     report_manifest = dict(manifest)
     report_manifest.setdefault("schema_version", LEGACY_PROJECT_SCHEMA_VERSION)
@@ -641,6 +645,10 @@ def _render_report_locked(project_dir: Path, output_path: Path | None = None) ->
 
     if output_path is not None:
         destination = Path(output_path)
+        if destination.resolve(strict=False).is_relative_to(project_dir.resolve(strict=False)):
+            # Publishing into the project resumes writes beside any
+            # quarantined journal, exactly like transaction entry.
+            ProjectTransaction.mark_writes_resumed(project_dir)
         atomic_write_bytes(destination, report_bytes)
         return destination
 
