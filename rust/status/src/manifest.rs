@@ -10,8 +10,30 @@ use crate::error::{Error, Result, contract};
 use crate::project_fs;
 
 use contract::{
-    MAX_JSON_BYTES as MAX_BYTES, MAX_JSON_DEPTH as MAX_DEPTH, MAX_JSON_ENTRIES as MAX_ENTRIES,
+    MAX_JOURNAL_BYTES, MAX_JOURNAL_ENTRIES, MAX_JOURNAL_STRING_CHARS, MAX_JSON_BYTES as MAX_BYTES,
+    MAX_JSON_DEPTH as MAX_DEPTH, MAX_JSON_ENTRIES as MAX_ENTRIES,
     MAX_JSON_STRING_CHARS as MAX_STRING_CHARS,
+};
+
+#[derive(Clone, Copy)]
+struct Limits {
+    bytes: usize,
+    entries: usize,
+    string_chars: usize,
+}
+
+const GENERIC_LIMITS: Limits = Limits {
+    bytes: MAX_BYTES,
+    entries: MAX_ENTRIES,
+    string_chars: MAX_STRING_CHARS,
+};
+
+// Transaction journals inline base64 append tails/payloads, so they carry
+// their own documented caps, generated from the canonical Python writer.
+const JOURNAL_LIMITS: Limits = Limits {
+    bytes: MAX_JOURNAL_BYTES,
+    entries: MAX_JOURNAL_ENTRIES,
+    string_chars: MAX_JOURNAL_STRING_CHARS,
 };
 
 pub fn read(dir: &File, name: &str) -> Result<Value> {
@@ -30,24 +52,50 @@ pub fn read(dir: &File, name: &str) -> Result<Value> {
 }
 
 pub fn read_document(dir: &File, name_path: &Path, label: &str) -> Result<(Value, String)> {
+    read_document_with_limits(dir, name_path, label, GENERIC_LIMITS)
+}
+
+/// Read a transaction journal under the journal-specific caps, matching
+/// the Python recovery reader.
+pub fn read_journal(dir: &File) -> Result<Value> {
+    read_document_with_limits(dir, Path::new("journal.json"), "journal.json", JOURNAL_LIMITS)
+        .map(|(value, _)| value)
+}
+
+fn read_document_with_limits(
+    dir: &File,
+    name_path: &Path,
+    label: &str,
+    limits: Limits,
+) -> Result<(Value, String)> {
     let _ = project_fs::metadata(dir, name_path)?;
     let file = project_fs::open_file(dir, name_path, false, false)?;
-    let size_limit = || Error::limit(format!("the file size limit of {MAX_BYTES} bytes"));
-    if file.metadata()?.len() > MAX_BYTES as u64 {
+    let size_limit = || Error::limit(format!("the file size limit of {} bytes", limits.bytes));
+    if file.metadata()?.len() > limits.bytes as u64 {
         return Err(size_limit());
     }
     let mut bytes = Vec::new();
-    file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_BYTES {
+    file.take(limits.bytes as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limits.bytes {
         return Err(size_limit());
     }
     let text = String::from_utf8(bytes).map_err(|_| Error::invalid("UnicodeDecodeError"))?;
-    let value = parse_document(&text, label)?;
+    let value = parse_document_with_limits(&text, label, limits)?;
     Ok((value, text))
 }
 
 pub fn parse_document(text: &str, label: &str) -> Result<Value> {
-    check_structure(text, label)?;
+    parse_document_with_limits(text, label, GENERIC_LIMITS)
+}
+
+/// Validate a journal document the writer is about to publish, under the
+/// same caps recovery will read it with.
+pub fn parse_journal_document(text: &str) -> Result<Value> {
+    parse_document_with_limits(text, "journal.json", JOURNAL_LIMITS)
+}
+
+fn parse_document_with_limits(text: &str, label: &str, limits: Limits) -> Result<Value> {
+    check_structure(text, label, limits.entries)?;
     let value: Value = serde_json::from_str(text)
         .map_err(|error| Error::invalid(json_decode_detail(text, error)))?;
     let mut pending = vec![&value];
@@ -55,9 +103,10 @@ pub fn parse_document(text: &str, label: &str) -> Result<Value> {
         match value {
             Value::Object(fields) => pending.extend(fields.values()),
             Value::Array(items) => pending.extend(items),
-            Value::String(text) if text.chars().count() > MAX_STRING_CHARS => {
+            Value::String(text) if text.chars().count() > limits.string_chars => {
                 return Err(Error::limit(format!(
-                    "the JSON string length limit of {MAX_STRING_CHARS} characters"
+                    "the JSON string length limit of {} characters",
+                    limits.string_chars
                 )));
             }
             _ => {}
@@ -118,7 +167,7 @@ fn json_decode_detail(text: &str, error: serde_json::Error) -> String {
     format!("JSONDecodeError: {message}: line {line} column {column} (char {index})")
 }
 
-fn check_structure(text: &str, name: &str) -> Result<()> {
+fn check_structure(text: &str, name: &str, max_entries: usize) -> Result<()> {
     let mut commas = Vec::new();
     let mut quoted = false;
     let mut escaped = false;
@@ -149,9 +198,9 @@ fn check_structure(text: &str, name: &str) -> Result<()> {
             b',' => {
                 if let Some(count) = commas.last_mut() {
                     *count += 1;
-                    if *count >= MAX_ENTRIES {
+                    if *count >= max_entries {
                         return Err(Error::limit(format!(
-                            "the JSON collection size limit of {MAX_ENTRIES} entries"
+                            "the JSON collection size limit of {max_entries} entries"
                         )));
                     }
                 }

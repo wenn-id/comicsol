@@ -119,16 +119,24 @@ def _structural_depth_exceeds(text: str, limit: int) -> bool:
     return False
 
 
-def _object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    """Bound object size while the parser builds it, not afterwards."""
-    if len(pairs) > MAX_JSON_ENTRIES:
-        raise InputResourceLimitError(
-            f"the JSON collection size limit of {MAX_JSON_ENTRIES} entries"
-        )
-    return dict(pairs)
+def _object_pairs_hook(max_entries: int):
+    def _object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        """Bound object size while the parser builds it, not afterwards."""
+        if len(pairs) > max_entries:
+            raise InputResourceLimitError(
+                f"the JSON collection size limit of {max_entries} entries"
+            )
+        return dict(pairs)
+
+    return _object_pairs
 
 
-def _validate_loaded_value(value: Any) -> None:
+def _validate_loaded_value(
+    value: Any,
+    *,
+    max_entries: int = MAX_JSON_ENTRIES,
+    max_string_chars: int = MAX_JSON_STRING_CHARS,
+) -> None:
     """Walk a parsed document with an explicit stack, bounding every level."""
     stack: list[tuple[Any, int]] = [(value, 1)]
     while stack:
@@ -136,56 +144,63 @@ def _validate_loaded_value(value: Any) -> None:
         if isinstance(current, dict):
             if depth > MAX_JSON_DEPTH:
                 raise InputResourceLimitError(f"the JSON nesting depth limit of {MAX_JSON_DEPTH}")
-            if len(current) > MAX_JSON_ENTRIES:
+            if len(current) > max_entries:
                 raise InputResourceLimitError(
-                    f"the JSON collection size limit of {MAX_JSON_ENTRIES} entries"
+                    f"the JSON collection size limit of {max_entries} entries"
                 )
             stack.extend((item, depth + 1) for item in current.values())
         elif isinstance(current, list):
             if depth > MAX_JSON_DEPTH:
                 raise InputResourceLimitError(f"the JSON nesting depth limit of {MAX_JSON_DEPTH}")
-            if len(current) > MAX_JSON_ENTRIES:
+            if len(current) > max_entries:
                 raise InputResourceLimitError(
-                    f"the JSON collection size limit of {MAX_JSON_ENTRIES} entries"
+                    f"the JSON collection size limit of {max_entries} entries"
                 )
             stack.extend((item, depth + 1) for item in current)
-        elif isinstance(current, str) and len(current) > MAX_JSON_STRING_CHARS:
+        elif isinstance(current, str) and len(current) > max_string_chars:
             raise InputResourceLimitError(
-                f"the JSON string length limit of {MAX_JSON_STRING_CHARS} characters"
+                f"the JSON string length limit of {max_string_chars} characters"
             )
 
 
-def loads_bounded_json(payload: bytes | str, *, source: str = "JSON document") -> Any:
+def loads_bounded_json(
+    payload: bytes | str,
+    *,
+    source: str = "JSON document",
+    max_bytes: int = MAX_JSON_BYTES,
+    max_entries: int = MAX_JSON_ENTRIES,
+    max_string_chars: int = MAX_JSON_STRING_CHARS,
+) -> Any:
     """Parse one JSON document under every documented input bound.
 
-    Rejects payloads over ``MAX_JSON_BYTES``, nesting deeper than
-    ``MAX_JSON_DEPTH``, collections larger than ``MAX_JSON_ENTRIES``, and
-    strings longer than ``MAX_JSON_STRING_CHARS``. ``source`` must be a short
+    Rejects payloads over ``max_bytes``, nesting deeper than
+    ``MAX_JSON_DEPTH``, collections larger than ``max_entries``, and
+    strings longer than ``max_string_chars``. The defaults are the generic
+    project-artifact bounds; a caller with its own documented bounds (the
+    transaction journal) passes them explicitly. ``source`` must be a short
     relative label (never an absolute path) so error messages stay safe.
     """
     if isinstance(payload, bytes):
         encoded_size = len(payload)
-        if encoded_size > MAX_JSON_BYTES:
-            raise InputResourceLimitError(
-                f"the JSON size limit of {MAX_JSON_BYTES} bytes for {source}"
-            )
+        if encoded_size > max_bytes:
+            raise InputResourceLimitError(f"the JSON size limit of {max_bytes} bytes for {source}")
         text = payload.decode("utf-8")
     elif isinstance(payload, str):
         text = payload
         encoded_size = len(payload.encode("utf-8"))
     else:
         raise TypeError("JSON payload must be bytes or str")
-    if encoded_size > MAX_JSON_BYTES:
-        raise InputResourceLimitError(f"the JSON size limit of {MAX_JSON_BYTES} bytes for {source}")
+    if encoded_size > max_bytes:
+        raise InputResourceLimitError(f"the JSON size limit of {max_bytes} bytes for {source}")
     if _structural_depth_exceeds(text, MAX_JSON_DEPTH):
         raise InputResourceLimitError(
             f"the JSON nesting depth limit of {MAX_JSON_DEPTH} for {source}"
         )
     try:
-        value = json.loads(text, object_pairs_hook=_object_pairs)
+        value = json.loads(text, object_pairs_hook=_object_pairs_hook(max_entries))
     except RecursionError as error:
         raise InputResourceLimitError(
             f"the JSON nesting depth limit of {MAX_JSON_DEPTH} for {source}"
         ) from error
-    _validate_loaded_value(value)
+    _validate_loaded_value(value, max_entries=max_entries, max_string_chars=max_string_chars)
     return value

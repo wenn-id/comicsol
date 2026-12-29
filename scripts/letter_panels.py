@@ -1463,7 +1463,12 @@ def _letter_project_with_summaries(
 ) -> tuple[list[Path], list[dict]]:
     """Letter a consistent project snapshot and collect outputs plus summaries."""
     project_dir = Path(project_dir)
-    read_project_manifest(project_dir.resolve(strict=True) / "project.json")
+    # Fail fast on an unreadable/unsupported manifest before taking the lock
+    # (and creating its lock file) -- but only when no leftover journal could
+    # explain that manifest as a partial publication. With a journal present,
+    # the locked section recovers first and only then reads the manifest.
+    if not any((project_dir / "logs/transactions").glob("*/journal.json")):
+        read_project_manifest(project_dir.resolve(strict=True) / "project.json")
     with ProjectLock(project_dir, timeout=PROJECT_OPERATION_LOCK_TIMEOUT):
         return _letter_project_with_summaries_locked(project_dir)
 
@@ -1473,6 +1478,9 @@ def _letter_project_with_summaries_locked(
 ) -> tuple[list[Path], list[dict]]:
     """Build and publish lettering artifacts while holding the project lock."""
     project_dir = Path(project_dir)
+    # Recover before reading manifest/storyboard/clean panels, so geometry
+    # bindings digest the recovered inputs, not a partial publication.
+    ProjectTransaction.recover(project_dir)
     read_project_manifest(project_dir.resolve(strict=True) / "project.json")
     storyboard_relative = "plan/storyboard.json"
     storyboard_path = contained_project_path(project_dir, storyboard_relative, must_exist=True)

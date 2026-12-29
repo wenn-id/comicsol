@@ -415,6 +415,51 @@ class HandoffArchiveContractTests(unittest.TestCase):
         self.assertTrue(inspection["prepared"])
         self.assertEqual("current", inspection["scope_state"])
 
+    def test_inspect_and_import_reject_crafted_transaction_journal_member(self):
+        # #542: checksums are attacker-computable, so a hand-crafted archive
+        # carrying engine recovery state must be rejected, not imported and
+        # then acted on by a later status/recover call.
+        module, _project, archive, _root = self._export_fixture()
+        crafted_journal = json.dumps(
+            {
+                "schema_version": "1.0",
+                "operation": "crafted",
+                "phase": "publishing",
+                "targets": [
+                    {"path": "plan/story-plan.json", "backup": None},
+                    {
+                        "path": "project.json",
+                        "backup": "source/input.txt",
+                        "staged": "logs/transactions/1/staged-001-project.json",
+                    },
+                ],
+            }
+        ).encode()
+        for member in (
+            "project/logs/transactions/1/journal.json",
+            "project/.comic-sol.lock",
+            "project/Logs/Transactions/1/journal.json",
+        ):
+            with self.subTest(member=member):
+                entries = _archive_entries(archive)
+                entries.append((_regular_info(member), crafted_journal))
+                entries.sort(key=lambda item: item[0].filename)
+                mutated = self._mutated_archive(
+                    archive,
+                    _refresh_checksums(entries),
+                    "crafted-journal",
+                )
+                self._assert_inspect_rejected_without_residue(
+                    module,
+                    mutated,
+                    "internal project lock or recovery data",
+                )
+                self._assert_import_rejected(
+                    module,
+                    mutated,
+                    "internal project lock or recovery data",
+                )
+
     def test_archive_round_trip_accepts_missing_empty_reference_prompt_directory(self):
         module = _archive_api(self)
         project = _prepared_project_with_user_reference(self)
@@ -471,6 +516,20 @@ class HandoffArchiveContractTests(unittest.TestCase):
         with self.assertRaisesRegex(module.HandoffArchiveError, "handoff project is not valid"):
             module.export_handoff_archive(project, archive)
         self.assertFalse(archive.exists())
+
+    def test_export_retry_refuses_quarantined_recovery_state(self):
+        module = _archive_api(self)
+        project = _prepared_project(self)
+        tx_dir = project / "logs/transactions/1"
+        tx_dir.mkdir(parents=True)
+        (tx_dir / "journal.json").write_bytes(b"{}")
+        destination = project.parent / "retry.comic-sol-handoff"
+        for attempt in range(2):
+            with self.subTest(attempt=attempt):
+                with self.assertRaisesRegex(module.HandoffArchiveError, "recovery failed"):
+                    module.export_handoff_archive(project, destination)
+                self.assertTrue((tx_dir / "journal.quarantined.json").is_file())
+                self.assertFalse(destination.exists())
 
     def test_export_accepts_lexically_aliased_output_parent(self):
         module = _archive_api(self)

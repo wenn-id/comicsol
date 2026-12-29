@@ -141,7 +141,8 @@ reimplement it.
 - In production code, direct `os.replace()` calls are allowed only in the tested
   core helpers in `scripts/project_io.py` (`durable_external_write()`,
   `replace_contained()`, `durable_atomic_write()`, `ProjectTransaction.commit()`,
-  and `ProjectTransaction.recover()`) and these product paths:
+  `ProjectTransaction.recover()`, and its journal-quarantine rename
+  `ProjectTransaction._quarantine_journal()`) and these product paths:
   `comic_sol_product/setup.py` (`_ConfigDirectory.replace()`, `_atomic_write()`,
   and `_publish_expected()`), `comic_sol_product/skill_install.py`
   (`_publish_new()`, `_exchange_paths()`, `install_skill()`, and

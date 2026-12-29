@@ -34,6 +34,7 @@ pub fn publish(project: &LockedProject, operation: &str, changes: Vec<Change>) -
         project_fs::sync_directory(&logs)?;
     }
     let base = project_fs::open_dir(&logs, name)?;
+    mark_quarantined_writes_resumed(&base, project_fs::sync_directory)?;
     let id = project_fs::names(&base)?
         .iter()
         .filter_map(|name| name.to_str()?.trim().parse::<u64>().ok())
@@ -68,20 +69,51 @@ pub fn publish(project: &LockedProject, operation: &str, changes: Vec<Change>) -
     outcome
 }
 
+/// Record that native writes are resuming beside quarantined journals,
+/// matching Python transaction entry: re-arming such a journal later may
+/// only complete no-op undo, never undo work published here.
+fn mark_quarantined_writes_resumed(
+    base: &File,
+    mut sync: impl FnMut(&File) -> io::Result<()>,
+) -> Result<()> {
+    for name in project_fs::names(base)? {
+        let Ok(tx) = project_fs::open_dir(base, Path::new(&name)) else {
+            continue;
+        };
+        let children = project_fs::names(&tx)?;
+        let quarantined = children.iter().any(|child| {
+            child
+                .to_str()
+                .is_some_and(|child| child.starts_with("journal.quarantined") && child.ends_with(".json"))
+        });
+        if !quarantined {
+            continue;
+        }
+        if project_fs::metadata(&tx, Path::new("writes-resumed"))?.is_none() {
+            let mut marker = write_new(&tx, "writes-resumed")?;
+            marker.write_all(b"writes resumed after quarantine\n")?;
+            marker.sync_all()?;
+        }
+        // A previous attempt may have created the marker but failed this sync.
+        sync(&tx)?;
+    }
+    Ok(())
+}
+
 fn write_journal(tx: &File, operation: &str, phase: &str, targets: &[Value]) -> Result<()> {
     let bytes = manifest::compact(&json!({
         "operation":operation,"phase":phase,"schema_version":contract::JOURNAL_SCHEMA_VERSION,
         "targets":targets,
     }));
-    if bytes.len() > contract::MAX_JSON_BYTES {
+    if bytes.len() > contract::MAX_JOURNAL_BYTES {
         return Err(Error::limit(format!(
             "the file size limit of {} bytes",
-            contract::MAX_JSON_BYTES
+            contract::MAX_JOURNAL_BYTES
         )));
     }
     // Recovery must be able to read every journal the writer publishes.
     let document = std::str::from_utf8(&bytes).expect("canonical JSON is UTF-8");
-    manifest::parse_document(document, JOURNAL)?;
+    manifest::parse_journal_document(document)?;
     let mut temp = write_new(tx, JOURNAL_TEMP)?;
     temp.write_all(&bytes)?;
     temp.sync_all()?;
@@ -159,7 +191,20 @@ fn stage(root: &File, tx: &File, id: &str, index: usize, change: &Change) -> Res
     let mut destination = write_new(tx, &staged)?;
     destination.write_all(payload)?;
     destination.sync_all()?;
-    Ok(json!({"path":path,"backup":backup,"staged":format!("{TX_BASE}/{id}/{staged}")}))
+    drop(destination);
+    // A create has no backup, and publication moves the staged file into
+    // place, so keep an independent evidence copy recovery can use to
+    // corroborate undoing the creation after a crash (matching Python).
+    let evidence = if backup.is_none() {
+        let name = format!("evidence-{index:03}-{basename}");
+        let mut destination = write_new(tx, &name)?;
+        destination.write_all(payload)?;
+        destination.sync_all()?;
+        Some(format!("{TX_BASE}/{id}/{name}"))
+    } else {
+        None
+    };
+    Ok(json!({"path":path,"backup":backup,"staged":format!("{TX_BASE}/{id}/{staged}"),"evidence":evidence}))
 }
 
 fn append_position(file: &mut File) -> Result<(u64, u64, Vec<u8>, bool)> {
@@ -359,5 +404,271 @@ mod tests {
                 .unwrap()
                 .count()
         );
+    }
+
+    fn plant_journal(path: &Path, phase: &str, targets: Vec<Value>, marker: bool) {
+        let tx = path.join("logs/transactions/1");
+        fs::create_dir_all(&tx).unwrap();
+        let journal = json!({
+            "operation": "test",
+            "phase": phase,
+            "schema_version": contract::JOURNAL_SCHEMA_VERSION,
+            "targets": targets,
+        });
+        fs::write(tx.join("journal.json"), manifest::compact(&journal)).unwrap();
+        if marker {
+            fs::write(tx.join("writes-resumed"), b"writes resumed\n").unwrap();
+        }
+    }
+
+    #[test]
+    fn terminal_and_staging_journals_are_cleaned_up_without_undo() {
+        // A rolled_back/staging journal above the generic JSON string
+        // limit must not replay its append undo over a later commit;
+        // only `publishing` journals undo, as in Python recovery.
+        for phase in ["staging", "rolled_back", "committed"] {
+            let fixture = Fixture::new();
+            let path = &fixture.0;
+            fs::create_dir_all(path.join("logs")).unwrap();
+            fs::write(path.join("project.json"), b"old").unwrap();
+            let before = b"{\"event\":\"before\"}\n";
+            let inner = b"{\"event\":\"inner\"}\n";
+            let mut log = before.to_vec();
+            log.extend(inner);
+            fs::write(path.join("logs/events.jsonl"), &log).unwrap();
+            plant_journal(
+                path,
+                phase,
+                vec![json!({
+                    "operation": "append",
+                    "path": "logs/events.jsonl",
+                    "original_exists": true,
+                    "original_size": before.len(),
+                    "repair_size": before.len(),
+                    "original_tail": "",
+                    "payload": STANDARD.encode(vec![b'y'; 49_153]),
+                })],
+                false,
+            );
+            let _project = LockedProject::open(path, true).unwrap();
+            assert_eq!(log, fs::read(path.join("logs/events.jsonl")).unwrap());
+            assert_eq!(
+                0,
+                fs::read_dir(path.join("logs/transactions"))
+                    .unwrap()
+                    .count()
+            );
+        }
+    }
+
+    #[test]
+    fn large_torn_tail_publishes_and_recovers_under_journal_limits() {
+        // The 65,553-byte torn tail base64-encodes past the generic
+        // 65,536-char JSON string cap; the journal-specific limits must
+        // let the native writer publish it and native recovery read it.
+        let torn = vec![b'x'; 65_553];
+        let before = b"{\"event\":\"before\"}\n";
+
+        // Publish: repairing the torn tail succeeds and cleans up.
+        let fixture = Fixture::new();
+        let path = &fixture.0;
+        fs::create_dir_all(path.join("logs")).unwrap();
+        fs::write(path.join("project.json"), b"old").unwrap();
+        let mut log = before.to_vec();
+        log.extend(&torn);
+        fs::write(path.join("logs/events.jsonl"), &log).unwrap();
+        {
+            let project = LockedProject::open(path, true).unwrap();
+            publish(
+                &project,
+                "resume-recovery",
+                vec![Change::Append(
+                    "logs/events.jsonl",
+                    b"{\"event\":\"after\"}\n".to_vec(),
+                )],
+            )
+            .unwrap();
+        }
+        let mut expected = before.to_vec();
+        expected.extend(b"{\"event\":\"after\"}\n");
+        assert_eq!(expected, fs::read(path.join("logs/events.jsonl")).unwrap());
+
+        // Recover: a publishing journal carrying the large tail restores
+        // the exact pre-transaction log after the append was applied.
+        let fixture = Fixture::new();
+        let path = &fixture.0;
+        fs::create_dir_all(path.join("logs")).unwrap();
+        fs::write(path.join("project.json"), b"old").unwrap();
+        fs::write(path.join("logs/events.jsonl"), &expected).unwrap();
+        plant_journal(
+            path,
+            "publishing",
+            vec![json!({
+                "operation": "append",
+                "path": "logs/events.jsonl",
+                "original_exists": true,
+                "original_size": before.len() + torn.len(),
+                "repair_size": before.len(),
+                "original_tail": STANDARD.encode(&torn),
+                "payload": STANDARD.encode(b"{\"event\":\"after\"}\n"),
+            })],
+            false,
+        );
+        let _project = LockedProject::open(path, true).unwrap();
+        assert_eq!(log, fs::read(path.join("logs/events.jsonl")).unwrap());
+
+        // Control: an append whose base64 payload exceeds the
+        // journal-specific string limit is refused before publishing.
+        let fixture = Fixture::new();
+        let path = &fixture.0;
+        fs::create_dir_all(path.join("logs")).unwrap();
+        fs::write(path.join("project.json"), b"old").unwrap();
+        fs::write(path.join("logs/events.jsonl"), before).unwrap();
+        let project = LockedProject::open(path, true).unwrap();
+        let oversized = vec![b'z'; contract::MAX_JOURNAL_STRING_CHARS / 4 * 3 + 3];
+        assert!(
+            publish(
+                &project,
+                "resume-recovery",
+                vec![Change::Append("logs/events.jsonl", oversized)],
+            )
+            .is_err()
+        );
+        assert_eq!(
+            before.as_slice(),
+            fs::read(path.join("logs/events.jsonl")).unwrap()
+        );
+    }
+
+    #[test]
+    fn retry_syncs_existing_marker_after_directory_sync_failure() {
+        let fixture = Fixture::new();
+        let path = &fixture.0;
+        let tx = path.join("logs/transactions/1");
+        fs::create_dir_all(&tx).unwrap();
+        fs::write(tx.join("journal.quarantined.json"), b"{}").unwrap();
+        fs::write(path.join("project.json"), b"old").unwrap();
+        let project = LockedProject::open(path, true).unwrap();
+        let logs = project_fs::open_dir(project.root(), Path::new("logs")).unwrap();
+        let base = project_fs::open_dir(&logs, Path::new("transactions")).unwrap();
+        let mut attempts = 0;
+        let mut sync = |dir: &File| {
+            assert!(tx.join("writes-resumed").is_file());
+            attempts += 1;
+            if attempts == 1 {
+                return Err(io::Error::other("marker sync failed"));
+            }
+            project_fs::sync_directory(dir)
+        };
+        assert!(mark_quarantined_writes_resumed(&base, &mut sync).is_err());
+        mark_quarantined_writes_resumed(&base, &mut sync).unwrap();
+        assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn absent_create_target_needs_no_evidence_on_retry() {
+        for parent_exists in [true, false] {
+            let fixture = Fixture::new();
+            let path = &fixture.0;
+            fs::write(path.join("project.json"), b"old").unwrap();
+            if parent_exists {
+                fs::create_dir_all(path.join("pages")).unwrap();
+            }
+            plant_journal(
+                path,
+                "publishing",
+                vec![json!({
+                    "path": "pages/page-001.png",
+                    "backup": null,
+                    "staged": "logs/transactions/1/staged-001",
+                })],
+                false,
+            );
+            let _project = LockedProject::open(path, true).unwrap();
+            assert!(!path.join("logs/transactions/1").exists());
+            assert!(!path.join("pages/page-001.png").exists());
+        }
+    }
+
+    #[test]
+    fn writes_resumed_marker_and_missing_evidence_block_create_undo() {
+        // A re-armed journal beside the writes-resumed marker is left
+        // untouched, and a create-undo without staged/evidence
+        // corroboration never deletes on the journal's claim alone.
+        for marker in [true, false] {
+            let fixture = Fixture::new();
+            let path = &fixture.0;
+            fs::create_dir_all(path.join("pages")).unwrap();
+            fs::write(path.join("project.json"), b"old").unwrap();
+            fs::write(path.join("pages/page-001.png"), b"created").unwrap();
+            plant_journal(
+                path,
+                "publishing",
+                vec![json!({
+                    "path": "pages/page-001.png",
+                    "backup": null,
+                    "staged": "logs/transactions/1/staged-001-page-001.png",
+                })],
+                marker,
+            );
+            let opened = LockedProject::open(path, true);
+            if marker {
+                assert!(opened.is_ok());
+                assert!(path.join("logs/transactions/1/journal.json").is_file());
+            } else {
+                assert!(opened.is_err());
+            }
+            assert_eq!(
+                b"created",
+                fs::read(path.join("pages/page-001.png")).unwrap().as_slice()
+            );
+        }
+
+        // With the evidence copy present, interrupted-create recovery
+        // still deletes the created file.
+        let fixture = Fixture::new();
+        let path = &fixture.0;
+        fs::create_dir_all(path.join("pages")).unwrap();
+        fs::write(path.join("project.json"), b"old").unwrap();
+        fs::write(path.join("pages/page-001.png"), b"created").unwrap();
+        plant_journal(
+            path,
+            "publishing",
+            vec![json!({
+                "path": "pages/page-001.png",
+                "backup": null,
+                "staged": "logs/transactions/1/staged-001-page-001.png",
+                "evidence": "logs/transactions/1/evidence-001-page-001.png",
+            })],
+            false,
+        );
+        fs::write(
+            path.join("logs/transactions/1/evidence-001-page-001.png"),
+            b"created",
+        )
+        .unwrap();
+        let _project = LockedProject::open(path, true).unwrap();
+        assert!(!path.join("pages/page-001.png").exists());
+
+        // Native publication itself resumes writes beside a quarantined
+        // journal and must drop the marker, like Python transaction entry.
+        let fixture = Fixture::new();
+        let path = &fixture.0;
+        fs::create_dir_all(path.join("logs/transactions/1")).unwrap();
+        fs::write(path.join("project.json"), b"old").unwrap();
+        fs::write(path.join("logs/events.jsonl"), b"{}\n").unwrap();
+        fs::write(
+            path.join("logs/transactions/1/journal.quarantined.json"),
+            b"{}",
+        )
+        .unwrap();
+        let project = LockedProject::open(path, true).unwrap();
+        publish(
+            &project,
+            "resume-recovery",
+            vec![Change::Append("logs/events.jsonl", b"{}\n".to_vec())],
+        )
+        .unwrap();
+        assert!(path.join("logs/transactions/1/writes-resumed").is_file());
     }
 }

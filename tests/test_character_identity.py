@@ -406,6 +406,35 @@ class PromptContextTests(IdentityPackHarness):
 
 
 class PersistenceTests(IdentityPackHarness):
+    def test_derivation_reads_bible_restored_by_recovery(self):
+        import hashlib
+
+        bible = self.project / "plan/character-bible.json"
+        original = bible.read_bytes()
+        bible.write_bytes(b"{}")
+        tx = self.project / "logs/transactions/1"
+        tx.mkdir(parents=True)
+        (tx / "backup-001-character-bible.json").write_bytes(original)
+        journal = {
+            "schema_version": "1.0",
+            "operation": "test",
+            "phase": "publishing",
+            "targets": [
+                {
+                    "path": "plan/character-bible.json",
+                    "backup": "logs/transactions/1/backup-001-character-bible.json",
+                    "staged": "logs/transactions/1/staged-001-character-bible.json",
+                    "backup_sha256": hashlib.sha256(original).hexdigest(),
+                    "staged_sha256": hashlib.sha256(b"{}").hexdigest(),
+                }
+            ],
+        }
+        (tx / "journal.json").write_text(json.dumps(journal), encoding="utf-8")
+        path, issues = derive_and_write_identity_pack(self.project)
+        self.assertEqual((), issues)
+        self.assertEqual(derive_identity_pack(self.bible), json.loads(path.read_bytes()))
+        self.assertFalse(tx.exists())
+
     def test_derive_publishes_a_canonical_artifact(self):
         path, issues = derive_and_write_identity_pack(self.project)
 
