@@ -78,7 +78,11 @@ jobs:
           audit_python="${audit_root}/bin/python"
         fi
         "${audit_python}" -m pip install --require-hashes -r requirements/locks/audit-python311.txt
-        "${audit_python}" -m pip_audit -r requirements/locks/runtime-${{ matrix.lock }}-x86_64.txt
+        # CVE-2026-137940 (ImageMath INT32_MIN/-1 crash) is unreachable here: the engine never
+        # calls ImageMath, and every released Pillow (<=13.0.0) is affected with no fix yet.
+        # Remove this ignore once Pillow ships a patched release.
+        "${audit_python}" -m pip_audit -r requirements/locks/runtime-${{ matrix.lock }}-x86_64.txt \
+          --ignore-vuln CVE-2026-137940
     - name: Verify isolated test discovery
       run: python -m unittest tests.test_isolated_discovery -v
     - name: Test with unittest
@@ -147,7 +151,11 @@ jobs:
         audit_root="${RUNNER_TEMP}/comic-sol-audit"
         python -m venv "${audit_root}"
         "${audit_root}/bin/python" -m pip install --require-hashes -r requirements/locks/audit-python311.txt
-        "${audit_root}/bin/python" -m pip_audit -r requirements/locks/base-macos-x86_64.txt
+        # CVE-2026-137940 (ImageMath INT32_MIN/-1 crash) is unreachable here: the engine never
+        # calls ImageMath, and every released Pillow (<=13.0.0) is affected with no fix yet.
+        # Remove this ignore once Pillow ships a patched release.
+        "${audit_root}/bin/python" -m pip_audit -r requirements/locks/base-macos-x86_64.txt \
+          --ignore-vuln CVE-2026-137940
     - name: Verify isolated test discovery
       run: python -m unittest tests.test_isolated_discovery -v
     - name: Test with unittest
@@ -306,7 +314,9 @@ jobs:
         esac
         for lock in "${locks[@]}"; do
           echo "Auditing ${lock}"
-          "${audit_python}" -m pip_audit -r "${lock}"
+          # CVE-2026-137940: unreachable ImageMath path; no fixed Pillow release exists yet.
+          "${audit_python}" -m pip_audit -r "${lock}" \
+            --ignore-vuln CVE-2026-137940
         done
 
   native-distribution-standalone-platform:
