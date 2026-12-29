@@ -132,8 +132,8 @@ class WorkflowContractTests(unittest.TestCase):
             "--output container-assets/comic-sol-${{ needs.prepare.outputs.version }}"
             "-linux-x86_64.container.sbom.json",
             "pip_audit -r requirements/locks/runtime-linux-x86_64.txt",
-            "uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c",
-            "uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439",
+            "uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56",
+            "uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6",
             "severity-cutoff: high",
             "only-fixed: true",
             "--syft-sbom",

@@ -1265,7 +1265,7 @@ class ReleaseOrchestrationContractTests(unittest.TestCase):
         prepare = release.split("\n  prepare:\n", 1)[1].split("\n  full-tests:\n", 1)[0]
         self.assertIn("permissions: {}", snapshot)
         self.assertIn(
-            "actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510",
+            "actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e",
             snapshot,
         )
         for setting in (
