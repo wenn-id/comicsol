@@ -273,7 +273,7 @@ pub fn prepare_project(path: &Path) -> Result<Value> {
     }
     let descriptors = items(&handoff["jobs"]);
     if changed {
-        changes.push(Change::Append("logs/events.jsonl".into(), resume::event("handoff.prepared",
+        changes.push(Change::Append("logs/events.jsonl", resume::event("handoff.prepared",
             json!({"count": descriptors.len(), "kind": phase, "project_id": project["project_id"]}))));
         changes.push(Change::Replace("project.json".into(), project_bytes));
         publish(&locked, "handoff-prepare", changes)?;

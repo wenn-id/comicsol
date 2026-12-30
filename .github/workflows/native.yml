@@ -1,0 +1,84 @@
+name: Native qualification
+on:
+  push:
+    branches: ['native/rust-blood']
+  pull_request:
+    branches: ['native/rust-blood']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+            archive: linux-x86_64.tar.gz
+            checksum: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+          - os: macos-15
+            platform: macos-arm64
+            archive: macos-arm64.tar.gz
+            checksum: d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028
+          - os: windows-2025
+            platform: windows-x86_64
+            archive: windows-x86_64.zip
+            checksum: 99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb
+    runs-on: ${{ matrix.os }}
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 3
+      RUSTUP_TOOLCHAIN: 1.101.0
+      COMIC_SOL_REQUIRE_SYMLINK_TESTS: 1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install pinned build tools
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy
+          file=blood-0.0.26-${{ matrix.archive }}
+          curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' -o "$file" "https://github.com/anomalyco/blood/releases/download/v0.0.26/$file"
+          echo "${{ matrix.checksum }}  $file" > blood.sha
+          if [[ "$RUNNER_OS" == macOS ]]; then shasum -a 256 -c blood.sha; else sha256sum -c blood.sha; fi
+          mkdir -p .blood-tools
+          (cd .blood-tools && cmake -E tar xf "../$file")
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cygpath -w "$PWD/.blood-tools" >> "$GITHUB_PATH"
+          else
+            echo "$PWD/.blood-tools" >> "$GITHUB_PATH"
+          fi
+      - name: Test native engine
+        run: |
+          set -euo pipefail
+          test -z "$(git ls-files '*.py' '*.pyc' '*.pyo' '*.whl')"
+          (cd workflow && blood test --offline)
+          cd rust/status
+          cargo fmt --check
+          cargo clippy --release --locked --all-targets -- -D warnings
+          cargo test --release --locked
+          cargo build --release --locked --bin comic-sol
+      - name: Qualify extracted candidate and installer mechanics
+        run: |
+          set -euo pipefail
+          cd rust/status
+          cargo run --release --locked --example package -- ../../candidate
+          cargo run --release --locked --example installer_smoke -- ../../candidate
+          app="$PWD/../../candidate/unpacked/comic-sol/comic-sol"
+          if [[ "$RUNNER_OS" == Windows ]]; then app="$(cygpath -w "$app.exe")"; fi
+          export COMIC_SOL_NATIVE_TEST_EXE="$app"
+          cargo test --locked --release --test lifecycle --test pipeline --test native
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unsigned-${{ matrix.platform }}-${{ github.sha }}
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            candidate/*.zip
+            candidate/SHA256SUMS
+            candidate/install.*

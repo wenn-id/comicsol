@@ -58,8 +58,13 @@ pub fn read_document(dir: &File, name_path: &Path, label: &str) -> Result<(Value
 /// Read a transaction journal under the journal-specific caps, matching
 /// the Python recovery reader.
 pub fn read_journal(dir: &File) -> Result<Value> {
-    read_document_with_limits(dir, Path::new("journal.json"), "journal.json", JOURNAL_LIMITS)
-        .map(|(value, _)| value)
+    read_document_with_limits(
+        dir,
+        Path::new("journal.json"),
+        "journal.json",
+        JOURNAL_LIMITS,
+    )
+    .map(|(value, _)| value)
 }
 
 fn read_document_with_limits(
@@ -306,7 +311,8 @@ fn unsupported_version(version: &Value) -> Error {
     Error::invalid(detail)
 }
 
-fn version_parts(version: &str) -> Option<((usize, &str), (usize, &str))> {
+type VersionPart<'a> = (usize, &'a str);
+fn version_parts(version: &str) -> Option<(VersionPart<'_>, VersionPart<'_>)> {
     let (major, minor) = version.split_once('.')?;
     let digits = |part: &str| {
         !part.is_empty()

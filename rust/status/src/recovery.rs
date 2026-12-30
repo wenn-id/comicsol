@@ -84,8 +84,7 @@ fn recover_one(root: &File, dir: &File, id: &str) -> Result<bool> {
     {
         return Ok(false);
     }
-    let writes_resumed =
-        project_fs::metadata(dir, Path::new("writes-resumed"))?.is_some();
+    let writes_resumed = project_fs::metadata(dir, Path::new("writes-resumed"))?.is_some();
     match journal.get("phase").and_then(Value::as_str) {
         // Only `publishing` replays undo, matching Python recovery:
         // `staging` published nothing and `rolled_back`/`committed` are
@@ -198,14 +197,9 @@ fn undo_for(entry: &Value, id: &str) -> Result<Undo> {
                     .ok()
                     .and_then(Path::file_name)
                     .filter(|_| name.components().count() == 4)
-                    .filter(|name| {
-                        name.to_str()
-                            .is_some_and(|name| name.starts_with(prefix))
-                    })
+                    .filter(|name| name.to_str().is_some_and(|name| name.starts_with(prefix)))
                     .ok_or_else(|| {
-                        Error::boundary(
-                            "security-error: recovery file is outside its transaction",
-                        )
+                        Error::boundary("security-error: recovery file is outside its transaction")
                     })?;
                 Ok(Some(file.to_owned()))
             }
@@ -216,10 +210,13 @@ fn undo_for(entry: &Value, id: &str) -> Result<Undo> {
     // A create-undo needs corroboration that survives publication moving
     // the staged file into place: the staged file itself (not yet
     // published) or the independent evidence copy both writers now keep.
-    let corroboration = [member("staged", "staged-")?, member("evidence", "evidence-")?]
-        .into_iter()
-        .flatten()
-        .collect();
+    let corroboration = [
+        member("staged", "staged-")?,
+        member("evidence", "evidence-")?,
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     Ok(Undo::Replace {
         path,
         backup,

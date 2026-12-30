@@ -202,10 +202,9 @@ pub fn promote(locked: &LockedProject, panel: &str, path: &str) -> Result<Value>
             } else {
                 Error::invalid("ValueError")
             }
-        })? {
-            if record["decision"] != "regenerate" {
-                return Err(Error::invalid("ValueError"));
-            }
+        })? && record["decision"] != "regenerate"
+        {
+            return Err(Error::invalid("ValueError"));
         }
         if let Ok(Some(plan)) = read_value(root, "logs/repair-plan.json")
             && let Some(strategy) = items(&plan["panels"])

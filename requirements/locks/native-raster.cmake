@@ -10,7 +10,7 @@ set(ZLIB_URL https://codeload.github.com/zlib-ng/zlib-ng/tar.gz/refs/tags/2.3.3)
 set(ZLIB_SHA f9c65aa9c852eb8255b636fd9f07ce1c406f061ec19a2e7d508b318ca0c907d1)
 
 set(ARCHIVE_ZLIB_ARCHIVE zlib-1.3.1.tar.gz)
-set(ARCHIVE_ZLIB_URL https://zlib.net/fossils/zlib-1.3.1.tar.gz)
+set(ARCHIVE_ZLIB_URL https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz)
 set(ARCHIVE_ZLIB_SHA 9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23)
 
 set(FREETYPE_ARCHIVE freetype-2.14.3.tar.gz)

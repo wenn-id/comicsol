@@ -74,7 +74,7 @@ fn report(root: &Path, writable: crate::error::Result<()>, observation: Option<V
     let output_message = if writable.is_ok() {
         "output root writable".to_owned()
     } else {
-        let error = writable.as_ref().err().expect("failed output probe");
+        let error = writable.as_ref().expect_err("failed output probe");
         let error = if root.is_file() {
             "FileExistsError"
         } else {

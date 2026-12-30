@@ -582,7 +582,7 @@ pub fn submit_result(args: &Arguments) -> Result<Value> {
         )
     };
     changes.push(Change::Append(
-        "logs/events.jsonl".into(),
+        "logs/events.jsonl",
         resume::event(event, details),
     ));
     publish(

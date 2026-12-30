@@ -66,7 +66,7 @@ pub(crate) fn diagnostics() -> (Vec<(&'static str, bool)>, Vec<String>) {
             "greek",
             vec![0x0391..0x03a2, 0x03a3..0x03aa, 0x03b1..0x03ca],
         ),
-        ("cyrillic", vec![0x0410..0x0450]),
+        ("cyrillic", std::iter::once(0x0410..0x0450).collect()),
     ];
     let mut missing = Vec::new();
     for (script, ranges) in alphabets {
@@ -322,16 +322,15 @@ impl Fonts {
                         };
                         let mut remediation =
                             "choose supported text or bundle a tested font".to_owned();
-                        if category == "missing-glyph" {
-                            if let Some((_, family, license, ..)) =
+                        if category == "missing-glyph"
+                            && let Some((_, family, license, ..)) =
                                 crate::error::contract::SCRIPT_FONT_RECOMMENDATIONS
                                     .iter()
                                     .find(|(name, ..)| *name == script)
-                            {
-                                remediation = format!(
-                                    "configure the {script} script font extension with {family} ({license}), or {remediation}"
-                                );
-                            }
+                        {
+                            remediation = format!(
+                                "configure the {script} script font extension with {family} ({license}), or {remediation}"
+                            );
                         }
                         problems.push(format!("{category}: {codepoint} in {id} ({script}; {style}; checked {}; {reason}{remediation})",tried.join(", ")));
                         continue;

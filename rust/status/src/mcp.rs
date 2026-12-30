@@ -19,18 +19,22 @@ static SURFACE: LazyLock<Value> = LazyLock::new(|| {
 const MAX_FILES: usize = 100_000;
 const MAX_DEPTH: usize = 128;
 
-pub fn serve(path: &Path) -> Result<()> {
+fn open_session(path: &Path) -> Result<Session> {
     if !path.is_absolute() {
         return Err(Error::invalid("output root must be an absolute path"));
     }
     fs::create_dir_all(path)?;
     let path = fs::canonicalize(path)?;
     let root = project_fs::project_root(&path)?;
-    let mut session = Session {
+    Ok(Session {
         root,
         path,
         initialized: false,
-    };
+    })
+}
+
+pub fn serve(path: &Path) -> Result<()> {
+    let mut session = open_session(path)?;
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     let max = contract::MAX_JSON_BYTES;
@@ -85,9 +89,7 @@ impl Session {
             return Some(protocol_error(&Value::Null, -32600, "Invalid Request"));
         }
         let method = method.expect("valid method");
-        if request.get("id").is_none() {
-            return None;
-        }
+        request.get("id")?;
         let parameters = &request["params"];
         if !parameters.is_null() && !parameters.is_object() {
             return Some(protocol_error(id, -32602, "Invalid params"));
@@ -441,4 +443,45 @@ fn tool_success(value: Value) -> Value {
 
 fn tool_error(message: &str) -> Value {
     json!({"content": [{"type": "text", "text": message}], "isError": true})
+}
+
+/// Local Studio adapter. The host must authenticate the caller, enforce owner
+/// and revision checks, and select a private absolute root before opening it.
+/// Never accept a root from a browser or forward arbitrary browser requests.
+pub struct StudioEngine(Session);
+
+impl StudioEngine {
+    /// Pin a host-owned project directory using the same handle as MCP.
+    pub fn open(root: &Path) -> std::result::Result<Self, Value> {
+        open_session(root)
+            .map(Self)
+            .map_err(|e| e.payload("studio.open"))
+    }
+
+    /// Machine-readable list of the same tools available over stdio.
+    pub fn tools(&self) -> &'static [Value] {
+        SURFACE["tools"]
+            .as_array()
+            .expect("embedded tool definitions")
+    }
+
+    /// Accept a bounded JSON object with MCP tools/call fields name and arguments.
+    /// Success contains structuredContent. Invalid input and engine errors are
+    /// returned as tool errors. Raw paths and provider credentials are not needed.
+    pub fn call(&self, input: &[u8]) -> std::result::Result<Value, Value> {
+        if input.len() > contract::MAX_JSON_BYTES {
+            return Err(tool_error("Studio request exceeds the input limit"));
+        }
+        let value = std::str::from_utf8(input)
+            .ok()
+            .and_then(|s| manifest::parse_document(s, "Studio request").ok())
+            .filter(|v| v.is_object() && v["name"].is_string() && v["arguments"].is_object())
+            .ok_or_else(|| tool_error("Invalid Studio request"))?;
+        let result = self.0.call(&value);
+        if result["isError"] == false {
+            Ok(result["structuredContent"].clone())
+        } else {
+            Err(result)
+        }
+    }
 }

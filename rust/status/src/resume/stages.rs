@@ -19,9 +19,9 @@ const VERIFICATION: &str = "exports/pdf-verification.json";
 const GENERATED: &str = "generated-visual";
 
 pub(crate) fn cache(root: &File) -> Result<(Value, bool)> {
-    let present = match artifact(root, CACHE) {
-        Ok(file) => file.is_some(),
-        Err(error) => return Err(error),
+    let present = {
+        let file = artifact(root, CACHE)?;
+        file.is_some()
     };
     let value = if present {
         read_value(root, CACHE).ok().flatten().filter(valid_cache)

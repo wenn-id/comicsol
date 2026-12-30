@@ -82,9 +82,9 @@ fn mark_quarantined_writes_resumed(
         };
         let children = project_fs::names(&tx)?;
         let quarantined = children.iter().any(|child| {
-            child
-                .to_str()
-                .is_some_and(|child| child.starts_with("journal.quarantined") && child.ends_with(".json"))
+            child.to_str().is_some_and(|child| {
+                child.starts_with("journal.quarantined") && child.ends_with(".json")
+            })
         });
         if !quarantined {
             continue;
@@ -204,7 +204,9 @@ fn stage(root: &File, tx: &File, id: &str, index: usize, change: &Change) -> Res
     } else {
         None
     };
-    Ok(json!({"path":path,"backup":backup,"staged":format!("{TX_BASE}/{id}/{staged}"),"evidence":evidence}))
+    Ok(
+        json!({"path":path,"backup":backup,"staged":format!("{TX_BASE}/{id}/{staged}"),"evidence":evidence}),
+    )
 }
 
 fn append_position(file: &mut File) -> Result<(u64, u64, Vec<u8>, bool)> {
@@ -620,7 +622,9 @@ mod tests {
             }
             assert_eq!(
                 b"created",
-                fs::read(path.join("pages/page-001.png")).unwrap().as_slice()
+                fs::read(path.join("pages/page-001.png"))
+                    .unwrap()
+                    .as_slice()
             );
         }
 

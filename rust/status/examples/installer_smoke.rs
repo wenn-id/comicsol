@@ -1,0 +1,119 @@
+// Isolated installer mechanics. Production signing is deliberately not simulated
+// as release evidence. Only accept the local test's exact manifest and paths.
+use std::{env, fs, path::Path, process::Command};
+
+fn main() {
+    let args: Vec<_> = env::args_os().collect();
+    if args.get(1).is_some_and(|v| v == "verify-blob") {
+        assert_eq!(args.len(), 9);
+        assert_eq!(args[2], "--bundle");
+        assert_eq!(args[4], "--certificate-identity");
+        assert_eq!(
+            args[5],
+            "https://github.com/wenn-id/comicsol/.github/workflows/release.yml@refs/heads/main"
+        );
+        assert_eq!(args[6], "--certificate-oidc-issuer");
+        assert_eq!(args[7], "https://token.actions.githubusercontent.com");
+        assert_eq!(fs::read(&args[3]).unwrap(), b"unsigned test fixture");
+        assert_eq!(
+            fs::read(&args[8]).unwrap(),
+            fs::read(env::var_os("FIXTURE_SUMS").unwrap()).unwrap()
+        );
+        return;
+    }
+    let dist = Path::new(&args[1]).canonicalize().unwrap();
+    let scratch = env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("installer-test-{}", std::process::id()));
+    fs::create_dir(&scratch).unwrap();
+    let home = scratch.join("home");
+    fs::create_dir(&home).unwrap();
+    let root = home.join("runtime");
+    let data = home.join("projects");
+    fs::create_dir(&data).unwrap();
+    fs::write(data.join("existing.txt"), b"user data").unwrap();
+    let sums = dist.join("SHA256SUMS");
+    let manifest = fs::read_to_string(&sums).unwrap();
+    let (digest, file) = manifest.lines().next().unwrap().split_once("  ").unwrap();
+    assert!(file.ends_with(".zip") && Path::new(file).components().count() == 1);
+    let bundle = home.join("signature-test");
+    fs::write(&bundle, b"unsigned test fixture").unwrap();
+    let run = |uninstall: bool, valid: bool| {
+        let mut c = if cfg!(windows) {
+            let mut cmd = Command::new("pwsh");
+            cmd.args(["-NoProfile", "-File"])
+                .arg(dist.join("install.ps1"))
+                .arg("-InstallRoot");
+            cmd
+        } else {
+            let mut cmd = Command::new("sh");
+            cmd.arg(dist.join("install.sh")).arg("--install-root");
+            cmd
+        };
+        c.arg(&root)
+            .current_dir(&home)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("COMIC_SOL_COSIGN", env::current_exe().unwrap())
+            .env("FIXTURE_SUMS", &sums)
+            .env("COMIC_SOL_OUTPUT_ROOT", &data);
+        if uninstall {
+            c.arg(if cfg!(windows) {
+                "-Uninstall"
+            } else {
+                "--uninstall"
+            });
+        } else {
+            let flags = if cfg!(windows) {
+                ["-Archive", "-SHA256", "-Checksums", "-Signature"]
+            } else {
+                ["--archive", "--sha256", "--checksums", "--signature"]
+            };
+            c.arg(flags[0])
+                .arg(dist.join(file))
+                .arg(flags[1])
+                .arg(if valid {
+                    digest
+                } else {
+                    "0000000000000000000000000000000000000000000000000000000000000000"
+                })
+                .arg(flags[2])
+                .arg(&sums)
+                .arg(flags[3])
+                .arg(&bundle);
+        }
+        let out = c.output().unwrap();
+        assert_eq!(out.status.success(), valid, "{out:?}");
+        assert_eq!(fs::read(data.join("existing.txt")).unwrap(), b"user data");
+    };
+    let app = root
+        .join("bin")
+        .join(format!("comic-sol{}", env::consts::EXE_SUFFIX));
+    for _ in 0..2 {
+        run(false, true);
+        assert_eq!(
+            fs::read(&app).unwrap(),
+            fs::read(
+                dist.join("unpacked/comic-sol")
+                    .join(app.file_name().unwrap())
+            )
+            .unwrap()
+        );
+    }
+    run(false, false);
+    assert!(
+        Command::new(&app)
+            .arg("--json")
+            .arg("doctor")
+            .arg("--output-root")
+            .arg(&data)
+            .status()
+            .unwrap()
+            .success()
+    );
+    run(true, true);
+    assert!(!app.exists());
+    run(true, true);
+    fs::remove_dir_all(scratch).unwrap();
+}

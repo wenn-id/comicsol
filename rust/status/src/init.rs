@@ -178,7 +178,7 @@ pub fn from_mcp(root: &File, args: &Value) -> Result<Value> {
             plan: Vec::new(),
         }
     };
-    validate_input(&input).map_err(Error::as_mcp_request)?;
+    validate_input(&input).map_err(Error::into_mcp_request)?;
     create(root, input, None)
 }
 

@@ -6,7 +6,10 @@ use std::{
     process::{Command, Stdio},
 };
 
-const BIN: &str = env!("CARGO_BIN_EXE_comic-sol");
+fn binary() -> std::ffi::OsString {
+    std::env::var_os("COMIC_SOL_NATIVE_TEST_EXE")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_comic-sol").into())
+}
 
 struct Scratch(PathBuf);
 impl Drop for Scratch {
@@ -16,7 +19,11 @@ impl Drop for Scratch {
 }
 
 fn cli(args: &[&str]) -> Value {
-    let out = Command::new(BIN).arg("--json").args(args).output().unwrap();
+    let out = Command::new(binary())
+        .arg("--json")
+        .args(args)
+        .output()
+        .unwrap();
     let body: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(body["ok"], out.status.success(), "{body}");
     assert!(body["command"].as_str().unwrap().split('.').next() == Some(args[0]));
@@ -44,7 +51,7 @@ fn native_cli_mcp_and_schema_boundary() {
     let path = project.to_str().unwrap();
     let status = cli(&["status", path]);
     assert_eq!(status["data"]["project_id"], id);
-    let mut server = Command::new(BIN)
+    let mut server = Command::new(binary())
         .args(["mcp", "--root", dir])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

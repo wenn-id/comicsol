@@ -66,10 +66,10 @@ pub(super) fn inspect(
         .iter()
         .flat_map(|page| items(&page["panels"]))
     {
-        if let Some(id) = panel["id"].as_str() {
-            if panels.insert(id, panel).is_none() {
-                ordered.push(id);
-            }
+        if let Some(id) = panel["id"].as_str()
+            && panels.insert(id, panel).is_none()
+        {
+            ordered.push(id);
         }
     }
     let mut errors = false;
