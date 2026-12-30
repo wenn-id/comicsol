@@ -21,11 +21,17 @@ fn main() {
         );
         return;
     }
-    let dist = Path::new(&args[1]).canonicalize().unwrap();
-    let scratch = env::temp_dir()
-        .canonicalize()
-        .unwrap()
-        .join(format!("installer-test-{}", std::process::id()));
+    // PowerShell treats verbatim paths returned by canonicalize as remote paths.
+    // Use ordinary absolute paths and keep the host execution policy intact.
+    let local = |p: &Path| {
+        if cfg!(windows) {
+            std::path::absolute(p).unwrap()
+        } else {
+            p.canonicalize().unwrap()
+        }
+    };
+    let dist = local(Path::new(&args[1]));
+    let scratch = local(&env::temp_dir()).join(format!("installer-test-{}", std::process::id()));
     fs::create_dir(&scratch).unwrap();
     let home = scratch.join("home");
     fs::create_dir(&home).unwrap();
@@ -42,7 +48,7 @@ fn main() {
     let run = |uninstall: bool, valid: bool| {
         let mut c = if cfg!(windows) {
             let mut cmd = Command::new("pwsh");
-            cmd.args(["-NoProfile", "-File"])
+            cmd.args(["-NoProfile", "-NonInteractive", "-File"])
                 .arg(dist.join("install.ps1"))
                 .arg("-InstallRoot");
             cmd

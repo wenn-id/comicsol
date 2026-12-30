@@ -19,7 +19,7 @@ jobs:
             platform: linux-x86_64
             archive: linux-x86_64.tar.gz
             checksum: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
-          - os: macos-latest
+          - os: macos-15
             platform: macos-arm64
             archive: macos-arm64.tar.gz
             checksum: d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028
@@ -67,7 +67,7 @@ jobs:
           cd rust/status
           cargo fmt --check
           cargo clippy --release --locked --all-targets -- -D warnings
-          COMIC_SOL_TRACE_IO=1 cargo test --release --locked --no-fail-fast
+          cargo test --release --locked --no-fail-fast
           cargo build --release --locked --bin comic-sol
       - name: Qualify extracted candidate and installer mechanics
         run: |
