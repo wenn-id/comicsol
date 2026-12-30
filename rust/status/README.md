@@ -1,10 +1,11 @@
 # Native Comic Sol CLI
 
-Build from the Comic Sol checkout with a Rust toolchain, a matching C compiler
+Build from this distribution with Blood 0.0.26, Clang 16+, a Rust toolchain, a matching C compiler
 and linker, and CMake 3.22 or later. Linux also needs a C++ compiler and the
 system zlib development package.
-The build reads schema versions, JSON limits, transaction settings, CLI errors,
-and the original Agent Skill bundle from the checkout as data. The executable
+Rust owns schema versions, JSON limits, transaction settings and CLI errors.
+The build compiles the Blood workflow
+and embeds the original Agent Skill bundle. The executable
 uses no Python interpreter or Python extension at runtime.
 
 ```sh
@@ -75,9 +76,4 @@ schema version. It holds the existing project lock through transaction recovery
 and the manifest read. Recovery recognizes journals written by the Python engine
 and checks all rollback paths before making changes.
 
-To verify interoperability, set `COMIC_SOL_NATIVE_TEST_EXE` to the executable's
-absolute path and run `python rust/status/tests/verify.py -v` from the checkout.
-The tests use Python to create and compare reference projects.
-
-Run `cargo test --locked --manifest-path rust/status/Cargo.toml` for the
-transaction recovery tests.
+Run both native test suites as described in the [root README](../../README.md).

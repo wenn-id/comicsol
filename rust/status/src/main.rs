@@ -104,7 +104,7 @@ fn main() -> ExitCode {
                     1,
                 )
             } else {
-                stdout(human::clients(&data, true).as_bytes(), 0);
+                let _ = stdout(human::clients(&data, true).as_bytes(), 0);
                 let text = |key| error[key].as_str().unwrap_or_default();
                 stderr(&format!(
                     "ERROR {} [{}]: {}\nReason: {}\nRecovery: {}",

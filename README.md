@@ -1,214 +1,29 @@
-# Comic Sol
+# Comic Sol • Rust and Blood
 
-[![Tests](https://github.com/wenn-id/comicsol/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/wenn-id/comicsol/actions/workflows/tests.yml)
-[![Release](https://img.shields.io/github/v/release/wenn-id/comicsol?include_prereleases&label=release)](https://github.com/wenn-id/comicsol/releases)
-[![License](https://img.shields.io/github/license/wenn-id/comicsol)](LICENSE)
-[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![MCP tools](https://img.shields.io/badge/MCP_tools-18-brightgreen)](docs/surfaces.md)
-[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-blue)](docs/install.md)
+Experimental native source distribution based on [62fbec6](https://github.com/wenn-id/comicsol/commit/62fbec6d242e6aca2f2fab8a74450ad79a38e8c0). Build and run the local comic engine without Python. This branch is a standalone distribution. Keep it separate from the upstream release branch.
 
-**Plan anywhere. Render anywhere. Resume everywhere.**
+## Build on Linux
 
-Comic Sol turns a prompt or story into an editable comic project, then helps an AI agent plan panels,
-collect generated artwork, run QA, add lettering, compose pages, and export a PDF.
+Use Rust 1.101 with Cargo, [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), Clang 16+, a C/C++ toolchain, Make, CMake 3.22+ and zlib development headers. FriBiDi enables complex text shaping. Cargo and CMake fetch pinned sources on first build. For pre-fetched codec archives see [native dependencies](rust/status/README.md).
 
-It is **local-first** and **provider-neutral**. Comic Sol is not an image generator: it works around
-a compatible image tool supplied by the active agent, an external adapter/API, local ComfyUI, or
-another agent through portable handoff. It stores no provider credentials and requires no build service.
-
-This repository, [`wenn-id/comicsol`](https://github.com/wenn-id/comicsol), is the canonical, independent home of Comic Sol.
-
-## What Comic Sol does
-
-```text
-prompt or story
-    → editable plan and storyboard
-    → image generation outside the deterministic engine
-    → raster validation and visual QA
-    → lettering and page composition
-    → page PNGs + PDF + QA report
+```sh
+(cd workflow && blood test --offline)
+cargo test --locked --manifest-path rust/status/Cargo.toml
+cargo build --release --locked --manifest-path rust/status/Cargo.toml
+app="$PWD/rust/status/target/release/comic-sol"
+mkdir -p "$HOME/Comics"
+"$app" --json doctor --output-root "$HOME/Comics"
+"$app" --json init --title "First light" --starter minimal-one-page --output-root "$HOME/Comics"
 ```
 
-- Keeps plans, prompts, references, panels, pages, and QA artifacts editable.
-- Resumes safely after interruption instead of losing the project.
-- Moves work between Codex, Claude, Antigravity, ZCode, or another machine through a portable
-  `.comic-sol-handoff` archive.
-- Uses deterministic Python for project state, validation, lettering, composition, and export.
+Use the returned project ID under the output root for status, validation and resume. For MCP, launch the same executable with `mcp --root /absolute/path/to/Comics`. See [the agent workflow](skills/comic-sol/SKILL.md). An external agent supplies images and visual reviews. No model credentials belong in the engine.
 
-All named host integrations remain **Experimental** until their live evidence satisfies the [support matrix](docs/support-matrix.md); the portable project contract is the stable boundary.
+## How it works
 
-Agent Skills, CLI, MCP, the Codex Plugin, and Comic Sol Studio are adapters around that same deterministic project engine.
+- [Blood](workflow/main.blood) defines the ordered stages, rewind and completion states, invalidated artifacts and agent vs. local actions. Cargo runs the generator offline on the build host and embeds its output in the executable. Blood never sees a user project.
+- [Rust](rust/status/src) implements the CLI, 18 MCP tools, project transactions, validation, handoff, rendering orchestration and PDF export. The native schema constants, public errors and font policies live in [contract.rs](rust/status/src/contract.rs). Version 2.0.0rc6 identifies the upstream compatibility baseline.
+- [Raster code](rust/status/native/NOTICE.md) still uses C/C++ libraries, including standalone drawing routines from Pillow. The local Python.h is a C type shim. No CPython headers, interpreter, wheel, extension or Python package installation is required.
 
-Comic Sol Studio, the browser distribution with its WebMCP tool surface, lives in
-[`wenn-id/comic-sol-studio`](https://github.com/wenn-id/comic-sol-studio) and installs this engine as the `comic-sol` wheel.
+## Scope
 
-## See the output
-
-### Sunlight Courier
-
-This is the repository's **only visual-quality sample** with retained live-generated evidence.
-
-![A sunlight courier crossing the illuminated underground city](samples/sunlight-courier/pages/page-001.png)
-
-![The courier completing the sunlight delivery](samples/sunlight-courier/pages/page-002.png)
-
-- [Open the PDF](samples/sunlight-courier/exports/sunlight-courier.pdf)
-- [Page 1 PNG](samples/sunlight-courier/pages/page-001.png)
-- [Page 2 PNG](samples/sunlight-courier/pages/page-002.png)
-- [Editable project](samples/sunlight-courier/project.json)
-- [QA report](samples/sunlight-courier/qa/report.md)
-- [Provenance and limitations](samples/sunlight-courier/README.md)
-
-One retained sample does not prove broad illustration quality. Deterministic fixtures are mechanics-only
-evidence. See the [showcase contract](docs/showcase.md), [host smoke contract](docs/agent-host-smoke.md),
-and [sample catalog](samples/README.md). Additional genuine Comic Sol results can be added here when
-their publication rights, provenance, and QA evidence are retained.
-Mechanics-only examples: [First Light Signal](samples/first-light-signal) and
-[The Quiet Ledger](samples/the-quiet-ledger).
-
-## Quick start
-
-### 1. Install the Agent Skill
-
-`skill-install` requires Comic Sol `v2.0.0rc6` or later. Because `v2.0.0rc6` is not yet published,
-run this command only after installing an rc6-or-later package or native distribution whose release assets
-are available, or from a trusted rc6 source checkout installed as a package.
-The latest published prerelease is `v2.0.0rc4` and does not include `skill-install`.
-
-The Agent Skill workflow uses the Rust executable. Confirm `comic-sol skill --help`
-is available before installing the bundle. See the [native CLI guide](rust/status/README.md).
-
-```bash
-comic-sol skill-install --target codex --scope user
-```
-
-Targets include `codex`, `claude`, `antigravity`, and `zcode`; supported user
-and project placements are listed in
-[getting started](docs/user/getting-started.md#1-install-the-agent-skill).
-For the core CLI, follow the [native installer](docs/install.md) or
-[manual source/wheel instructions](docs/install-manual.md). Guided initialization
-and ready-made storyboards are documented in
-[starter templates](references/starter-templates.md).
-
-### 2. Check readiness
-
-```bash
-comic-sol doctor --output-root "$HOME/Comic Sol"
-```
-
-Source-checkout equivalent:
-
-```bash
-"$PYTHON" scripts/comic_sol.py doctor --output-root "$HOME/Comic Sol"
-```
-
-### 3. Ask for a comic
-
-Open a fresh session where the Skill is installed:
-
-> Make a 2-page manga about a courier delivering sunlight to an underground city.
-
-One natural-language request is enough. The agent asks only for materially missing
-choices and preserves a resumable `BLOCKED` project when no compatible image route
-is available.
-
-## Choose an image route
-
-| Route | Use it when | Boundary |
-|---|---|---|
-| Agent-native image tool | The current AI host can generate and return a local raster | Preferred when its declared capabilities match |
-| External adapter/API | The agent has an explicitly configured compatible tool | Credentials stay outside the deterministic engine |
-| Portable handoff | Planning and rendering happen in different agents or devices | Export, import, inspect, then accept the returned raster |
-| Local ComfyUI | You run ComfyUI on your own device | Experimental reference executor; hardware, power, storage, and model licenses remain yours |
-
-For handoff, the short lifecycle is:
-
-```bash
-comic-sol handoff prepare "$PROJECT"
-comic-sol handoff export "$PROJECT" --output "$PROJECT.comic-sol-handoff"
-comic-sol handoff import "$PROJECT.comic-sol-handoff" --output-root "$OUTPUT_ROOT"
-comic-sol handoff inspect "$IMPORTED_PROJECT"
-comic-sol handoff accept-result "$IMPORTED_PROJECT" --job JOB_ID \
-  --attempt N --executor-kind EXECUTOR_KIND --executor-id EXECUTOR_ID --path RASTER_PATH
-```
-
-Send the exact `jobs[].path` of a `ready` job to the executor, then pass its returned local image
-as `--path RASTER_PATH`. The [complete handoff lifecycle](references/workflow.md#cross-agent-handoff-lifecycle)
-covers required result arguments, archive export/import, failure categories,
-reference approval, retries, resume, visual QA, and promotion.
-
-## What you get
-
-```text
-project.json                       project state
-plan/                              story, characters, and storyboard
-prompts/                           editable image prompts
-references/                        character and scene references
-panels/                            generated, accepted, and lettered panels
-pages/page-001.png                 composed pages
-exports/<project-id>.pdf           final image-based PDF
-qa/report.md                       checks and warnings
-logs/                              sanitized lifecycle records
-```
-
-More detailed artifacts—including the character identity pack, SFX audit,
-page-QA schema 2.1 records, `pdf_verification` descriptor, reference selection,
-and repair plan—are documented in the
-[schema reference](references/schemas.md#artifacts). Treat QA as evidence
-with limits: offline tests prove deterministic mechanics, not live illustration
-quality.
-
-## Important limits
-
-- Image quality and character continuity depend on the selected image capability.
-- Exported PDFs are image-based, untagged, not PDF/UA, have no alt text, and have
-  no extractable text layer; screen readers cannot read the dialogue.
-- The interface and reports are English-only. Typography support and shaping limits
-  are documented in [typography](docs/typography.md).
-- Prompts and references sent to an image provider follow that provider's policies.
-  Never put credentials or private secrets in story text or prompts.
-- Large projects beyond four pages or twelve panels require an explicit scope decision.
-
-Read [privacy](PRIVACY.md), [terms](TERMS.md), [support](SUPPORT.md), and
-[security reporting](SECURITY.md) before handling sensitive projects.
-
-## Advanced integrations
-
-- **Run anywhere:** [surfaces](docs/surfaces.md) · [support matrix](docs/support-matrix.md) · [Studio](https://github.com/wenn-id/comic-sol-studio)
-- **Install:** [native](docs/install.md) · [CLI, wheel, source, OCI, and native archive](docs/install-manual.md)
-- **Trust:** [MCP trust boundary](docs/surfaces.md#mcp-server) · [security](SECURITY.md) · [release chain](docs/releases/release-trust-chain.md) · [rollback](docs/releases/rollback-runbook.md)
-
-The local MCP adapter uses trusted `stdio`, stays inside one explicit output root,
-and exposes exactly 18 `comic_*` tools. The
-[Codex Plugin](docs/surfaces.md#codex-plugin-bundle) is available from
-this same repository.
-
-[Superpowers](https://github.com/obra/superpowers) is an optional, separately
-installed companion for structured development; it is not required for Comic Sol
-to run.
-
-## Documentation
-
-- **Create:** [getting started](docs/user/getting-started.md) · [resume, repair, export](docs/user/resume-repair-export.md) · [troubleshooting](docs/user/troubleshooting.md) · [opt-in creator evidence](docs/dogfood.md)
-- **Install:** [native installer](docs/install.md) · [manual install](docs/install-manual.md) · [surface guide](docs/surfaces.md)
-- **Understand:** [workflow](references/workflow.md) · [schemas](references/schemas.md) · [structured errors](docs/structured-errors.md)
-- **Develop:** [contributing](CONTRIBUTING.md) · [agent rules](AGENTS.md) · [release criteria](docs/releases/v2.0-stable-criteria.md)
-
-Milestones v2.0, v2.1, and v2.2 are complete but unreleased; see the
-[delivery record](docs/releases/milestone-delivery.md). The published prereleases
-`v2.0.0rc1`–`rc4` are **unsigned and not marked immutable**. Their `SHA256SUMS`
-files have no `SHA256SUMS.sigstore.json` bundle or build-provenance attestations;
-matching a checksum against the downloaded manifest does not establish publisher
-authenticity. GitHub's immutable-release setting was enabled later and does not
-apply retroactively. The current native installer refuses these releases because
-the signature bundle is absent. Do not bypass that check or treat the old releases
-as trusted. The [release trust chain](docs/releases/release-trust-chain.md)
-documents the requirements for future releases that pass qualification and
-promotion. Development and test commands—including the offline Python 3.11+ and
-Pillow 13.0.0 suite—live in
-[CONTRIBUTING.md](CONTRIBUTING.md).
-
-## License
-
-Code and documentation are [MIT licensed](LICENSE). Bundled fonts retain their
-separate SIL Open Font License 1.1 terms in [`assets/README.md`](assets/README.md).
+This distribution does not ship the upstream Python SDK, wheel, legacy installers, release pipeline or Python parity suite. Existing Studio installations that import the SDK need a separate integration. The complete upstream tests and development policies remain on [main](https://github.com/wenn-id/comicsol/tree/main). Native tests cover a subset of those guarantees. Do not use this branch as a release qualification or merge it over main.

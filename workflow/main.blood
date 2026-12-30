@@ -1,0 +1,24 @@
+namespace workflow
+
+// Return the next action for the native engine. No input or project I/O.
+fn action(agent: bool) -> str {
+    if agent { "agent" } else { "finalize" }
+}
+
+fn stage(name: str, rewind: str, complete: str, agent: bool, artifacts: str) -> str {
+    "${name}|${rewind}|${complete}|${action(agent)}|${artifacts}\n"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(stage("planning", "INIT", "SCRIPTED", true, "story_plan,character_bible"))?
+    std.sys.Stdio.write_out(stage("storyboard", "SCRIPTED", "STORYBOARDED", true, "storyboard"))?
+    std.sys.Stdio.write_out(stage("generation", "REFERENCES_READY", "QA_READY", true, ""))?
+    std.sys.Stdio.write_out(stage("lettering", "QA_READY", "LETTERED", false, ""))?
+    std.sys.Stdio.write_out(stage("composition", "LETTERED", "COMPOSED", false, "composition_cache"))?
+    std.sys.Stdio.write_out(stage("export", "COMPOSED", "EXPORTED", false, "qa_report,pdf,pdf_verification"))?
+}
+
+test "agent gate" {
+    assert stage("generation", "REFERENCES_READY", "QA_READY", true, "") == "generation|REFERENCES_READY|QA_READY|agent|\n"
+    assert action(false) == "finalize"
+}

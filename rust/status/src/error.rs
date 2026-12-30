@@ -3,7 +3,7 @@ use std::io;
 use serde_json::{Value, json};
 
 pub mod contract {
-    include!(concat!(env!("OUT_DIR"), "/contract.rs"));
+    include!("contract.rs");
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

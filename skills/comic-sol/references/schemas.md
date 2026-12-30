@@ -11,7 +11,7 @@ before allowing a transition.
 
 The current project manifest schema is `1.1`. The minimum readable version is
 `1.0`; writers emit `1.1`, and the current reader accepts only explicitly supported
-versions from `SUPPORTED_PROJECT_SCHEMA_VERSIONS` in `scripts/schema.py`.
+versions from `supported_version` in `rust/status/src/manifest.rs`.
 
 - Writers emit the current `1.1` manifest and update tests when the version changes.
 - Readers reject unsupported or future versions with `UnsupportedSchemaVersionError`; they
@@ -42,7 +42,7 @@ source/request/story-plan/character-bible/storyboard shapes and normal artifact 
 it adds no field to `project.json`. See [starter templates](starter-templates.md).
 
 An artifact-level version that has its own migrations follows the same rules through its own
-registry. The page QA record registers `PAGE_QA_MIGRATIONS` in `scripts/page_quality.py`,
+registry. The page QA record registers `PAGE_QA_MIGRATIONS` in the reference implementation,
 keyed by `(source_version, target_version)` exactly like `PROJECT_MIGRATIONS`: a record whose
 version has no registered hook is rejected with `UnsupportedSchemaVersionError` rather than
 being accepted, migration is published through the journal-backed project transaction, and a
@@ -178,7 +178,7 @@ Each value is a non-empty decimal version string. Lettering stage version `3` in
 
 ## Portable handoff contracts
 
-The provider-neutral contracts in `scripts/handoff.py` all use schema `1.0`. They
+The provider-neutral contracts in the handoff module all use schema `1.0`. They
 contain project-relative paths, hashes, bounded declarations, and sanitized categories
 only. Unknown fields, absolute or traversing paths, credential-shaped values, and raw
 provider payloads are invalid.
@@ -217,7 +217,7 @@ or `panel`; panel IDs use `pNN-NN`. Attempt kind is `initial`, `visual_retry`, o
 targets use the equivalent `references/attempts/<reference-id>/` namespace. A job
 cannot name project metadata or another subject's attempt path. Populated dimensions
 must each meet the shared 512px raster minimum and must not exceed the shared
-decoded-pixel limit in `scripts/raster_limits.py`.
+decoded-pixel limit in the native raster validator.
 
 `job_id` is the full lowercase SHA-256 of compact canonical JSON containing contract
 version `1.0` and all job fields above except `schema_version` and `job_id`. Reference
