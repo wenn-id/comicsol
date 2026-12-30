@@ -50,7 +50,12 @@ impl Sandbox {
         let out = proc.wait_with_output().unwrap();
         let result: Value =
             serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{args:?}: {out:?}"));
-        assert_eq!(out.status.success(), success, "{args:?}: {result}");
+        assert_eq!(
+            out.status.success(),
+            success,
+            "{args:?}: {result} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         assert_eq!(result["ok"], success);
         assert!(
             result["command"].is_string()

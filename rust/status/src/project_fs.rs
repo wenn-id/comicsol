@@ -204,9 +204,11 @@ pub fn publish_noreplace(
     #[cfg(windows)]
     {
         // On Windows hard links provide an exclusive, anchored publication for files.
-        let _ = metadata(from, name).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-        if let Ok(dir) = open_dir(from, name) {
-            return publish_directory_windows(from, name, to, destination, &dir);
+        if metadata(from, name)
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?
+            .is_some_and(|m| m.is_dir())
+        {
+            return publish_directory_windows(from, name, to, destination);
         }
         cap::hard_link(from, name, to, destination)?;
         cap::remove_file(from, name)
@@ -221,13 +223,39 @@ fn publish_directory_windows(
     name: &Path,
     to: &File,
     destination: &Path,
-    _dir: &File,
 ) -> io::Result<()> {
     if entry_exists(to, destination)? {
         return Err(io::Error::from(io::ErrorKind::AlreadyExists));
     }
     // The platform rename refuses to replace an existing directory.
     cap::rename(from, name, to, destination)
+}
+
+// Traversal handles deliberately deny FILE_SHARE_DELETE. Keep the same object
+// pinned for identity checks, allowing rename only during publication.
+#[cfg(windows)]
+fn movable(dir: &File) -> io::Result<File> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, ReOpenFile,
+        },
+    };
+    // SAFETY: dir is live throughout this call. Success returns a new owned handle.
+    let handle = unsafe {
+        ReOpenFile(
+            dir.as_raw_handle(),
+            FILE_GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_handle(handle) })
 }
 
 pub struct StagedDirectory<'a> {
@@ -285,6 +313,13 @@ impl<'a> StagedDirectory<'a> {
         self.check_identity(&self.name, self.file())?;
         self.check_identity(destination, &current)?;
         sync_directory(self.file())?;
+        #[cfg(windows)]
+        let current = {
+            self.directory = Some(movable(self.file())?);
+            let pinned = movable(&current)?;
+            drop(current);
+            pinned
+        };
         exchange(self.parent, &self.name, destination)?;
         if let Err(error) = self
             .check_identity(&self.name, &current)
@@ -308,6 +343,12 @@ impl<'a> StagedDirectory<'a> {
         verify: impl FnOnce(&File) -> Result<()>,
     ) -> Result<()> {
         self.check_identity(destination, &current)?;
+        #[cfg(windows)]
+        let current = {
+            let pinned = movable(&current)?;
+            drop(current);
+            pinned
+        };
         let retired = Path::new("retired");
         publish_noreplace(self.parent, destination, self.file(), retired)?;
         let confirm = || -> Result<()> {
@@ -340,7 +381,13 @@ impl<'a> StagedDirectory<'a> {
     pub fn publish(mut self, destination: &Path) -> Result<()> {
         sync_directory(self.file())?;
         self.check_identity(&self.name, self.file())?;
+        #[cfg(windows)]
+        {
+            self.directory = Some(movable(self.file())?);
+        }
         publish_noreplace(self.parent, &self.name, self.parent, destination)?;
+        #[cfg(windows)]
+        self.check_identity(destination, self.file())?;
         self.directory = None;
         sync_directory(self.parent)?;
         Ok(())

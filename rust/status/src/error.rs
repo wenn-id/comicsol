@@ -240,6 +240,15 @@ impl Error {
 
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
+        #[cfg(windows)]
+        if std::env::var_os("COMIC_SOL_TRACE_IO").is_some() {
+            eprintln!(
+                "I/O {:?} {:?} {}",
+                error.kind(),
+                error.raw_os_error(),
+                std::backtrace::Backtrace::force_capture()
+            );
+        }
         let definition = match error.kind() {
             io::ErrorKind::NotFound => &contract::MISSING,
             io::ErrorKind::PermissionDenied | io::ErrorKind::IsADirectory => &contract::PERMISSION,

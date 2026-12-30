@@ -83,22 +83,66 @@ fn main() {
     .unwrap();
     let archive = format!("comic-sol-{version}-{target}.zip");
     let cmake = env::var_os("COMIC_SOL_CMAKE").unwrap_or_else(|| "cmake".into());
-    assert!(
-        Command::new(&cmake)
+    // A private Git tree gives stable entry order and modes without recording
+    // the build machine's UID, atime or ctime in libarchive extra fields.
+    // No tags, commits, remotes, or changes to the checkout's index.
+    let pack = dest.join(".pack");
+    fs::create_dir(&pack).unwrap();
+    let git = |args: &[&str]| {
+        let mut cmd = Command::new("git");
+        for (key, _) in env::vars_os() {
+            if key
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("GIT_")
+            {
+                cmd.env_remove(key);
+            }
+        }
+        let out = cmd
             .current_dir(&dest)
+            .env("TZ", "UTC")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
             .args([
-                "-E",
-                "tar",
-                "cf",
-                &archive,
-                "--format=zip",
-                "--",
-                "comic-sol"
+                "--git-dir=.pack",
+                "--work-tree=.",
+                "-c",
+                "core.autocrlf=false",
             ])
-            .status()
-            .unwrap()
-            .success()
-    );
+            .args(args)
+            .output()
+            .expect("Git 2.38+");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "--quiet", "--template="]);
+    git(&[
+        "add",
+        "-f",
+        "--",
+        "comic-sol/LICENSE",
+        "comic-sol/NOTICE.md",
+        "comic-sol/sbom.cdx.json",
+        &format!("comic-sol/{exe}"),
+    ]);
+    git(&["update-index", "--chmod=+x", &format!("comic-sol/{exe}")]);
+    let tree = git(&["write-tree"]);
+    git(&[
+        "archive",
+        "--format=zip",
+        "--mtime=2000-01-01T00:00:00Z",
+        &format!("--output={archive}"),
+        &tree,
+    ]);
+    fs::remove_dir_all(pack).unwrap();
     let unpack = dest.join("unpacked");
     fs::create_dir(&unpack).unwrap();
     assert!(
