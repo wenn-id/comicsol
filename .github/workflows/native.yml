@@ -9,6 +9,7 @@ permissions:
   contents: read
 jobs:
   qualify:
+    name: Native (${{ matrix.platform }})
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -18,7 +19,7 @@ jobs:
             platform: linux-x86_64
             archive: linux-x86_64.tar.gz
             checksum: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
-          - os: macos-15
+          - os: macos-latest
             platform: macos-arm64
             archive: macos-arm64.tar.gz
             checksum: d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028
@@ -49,13 +50,18 @@ jobs:
           mkdir -p .blood-tools
           (cd .blood-tools && cmake -E tar xf "../$file")
           if [[ "$RUNNER_OS" == Windows ]]; then
-            cygpath -w "$PWD/.blood-tools" >> "$GITHUB_PATH"
+            blood_bin=$(find "$PWD/.blood-tools" -iname blood.exe -type f -print -quit)
+            test -n "$blood_bin"
+            cygpath -w "$(dirname "$blood_bin")" >> "$GITHUB_PATH"
           else
-            echo "$PWD/.blood-tools" >> "$GITHUB_PATH"
+            blood_bin=$(find "$PWD/.blood-tools" -name blood -type f -print -quit)
+            test -x "$blood_bin"
+            dirname "$blood_bin" >> "$GITHUB_PATH"
           fi
       - name: Test native engine
         run: |
           set -euo pipefail
+          blood --version
           test -z "$(git ls-files '*.py' '*.pyc' '*.pyo' '*.whl')"
           (cd workflow && blood test --offline)
           cd rust/status

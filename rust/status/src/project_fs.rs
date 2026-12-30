@@ -347,15 +347,9 @@ impl<'a> StagedDirectory<'a> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn exchange(parent: &File, from: &Path, to: &Path) -> io::Result<()> {
     rustix::fs::renameat_with(parent, from, parent, to, rustix::fs::RenameFlags::EXCHANGE)
-        .map_err(Into::into)
-}
-
-#[cfg(target_os = "macos")]
-pub fn exchange(parent: &File, from: &Path, to: &Path) -> io::Result<()> {
-    rustix::fs::renameat_with(parent, from, parent, to, rustix::fs::RenameFlags::SWAP)
         .map_err(Into::into)
 }
 

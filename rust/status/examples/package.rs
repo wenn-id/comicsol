@@ -75,7 +75,7 @@ fn main() {
         }
     }
     let binary_hash = hash(&stage.join(&exe));
-    let sbom = json!({"bomFormat":"CycloneDX","specVersion":"1.5","version":1,"metadata":{"component":{"type":"application","name":"comic-sol","version":version,"hashes":[{"alg":"SHA-256","content":binary_hash}],"properties":[{"name":"comic-sol:platform","value":target},{"name":"comic-sol:inventory","value":"Cargo lock including target-specific dependencies and native input archives"}]}},"components":components});
+    let sbom = json!({"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"metadata":{"component":{"type":"application","name":"comic-sol","version":version,"hashes":[{"alg":"SHA-256","content":binary_hash}],"properties":[{"name":"comic-sol:platform","value":target},{"name":"comic-sol:inventory","value":"Cargo lock including target-specific dependencies and native input archives"}]}},"components":components});
     fs::write(
         stage.join("sbom.cdx.json"),
         serde_json::to_vec_pretty(&sbom).unwrap(),
