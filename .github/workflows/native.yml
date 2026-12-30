@@ -78,7 +78,7 @@ jobs:
           app="$PWD/../../candidate/unpacked/comic-sol/comic-sol"
           if [[ "$RUNNER_OS" == Windows ]]; then app="$(cygpath -w "$app.exe")"; fi
           export COMIC_SOL_NATIVE_TEST_EXE="$app"
-          cargo test --locked --release --test lifecycle --test pipeline --test native
+          cargo test --locked --release --test lifecycle --test contracts --test pipeline --test native
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: unsigned-${{ matrix.platform }}-${{ github.sha }}

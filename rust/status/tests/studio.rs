@@ -4,7 +4,10 @@ use std::{fs, path::Path};
 
 #[test]
 fn studio_contract_and_root_isolation() {
-    let temp = std::env::temp_dir().join(format!("comic-sol-studio-{}", std::process::id()));
+    let temp = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("comic-sol-studio-{}", std::process::id()));
     fs::create_dir(&temp).unwrap();
     let a = StudioEngine::open(&temp.join("one")).unwrap();
     let b = StudioEngine::open(&temp.join("two")).unwrap();

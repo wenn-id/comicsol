@@ -32,7 +32,10 @@ fn cli(args: &[&str]) -> Value {
 
 #[test]
 fn native_cli_mcp_and_schema_boundary() {
-    let path = std::env::temp_dir().join(format!("comic-sol-test-{}", std::process::id()));
+    let path = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("comic-sol-test-{}", std::process::id()));
     fs::create_dir(&path).unwrap();
     let root = Scratch(path);
     let dir = root.0.to_str().unwrap();
@@ -107,7 +110,10 @@ fn native_cli_mcp_and_schema_boundary() {
 
 #[test]
 fn starter_resume_and_portable_roundtrip() {
-    let path = std::env::temp_dir().join(format!("comic-sol-handoff-{}", std::process::id()));
+    let path = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("comic-sol-handoff-{}", std::process::id()));
     fs::create_dir(&path).unwrap();
     let root = Scratch(path);
     let dir = root.0.to_str().unwrap();

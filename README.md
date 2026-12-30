@@ -24,6 +24,10 @@ Use the returned project ID under the output root for status, validation and res
 - [Rust](rust/status/src) implements the CLI, 18 MCP tools, project transactions, validation, handoff, rendering orchestration and PDF export. The native schema constants, public errors and font policies live in [contract.rs](rust/status/src/contract.rs). Version 2.0.0rc6 identifies the upstream compatibility baseline.
 - [Raster code](rust/status/native/NOTICE.md) still uses C/C++ libraries, including standalone drawing routines from Pillow. The local Python.h is a C type shim. No CPython headers, interpreter, wheel, extension or Python package installation is required.
 
-## Scope
+## Native qualification
 
-This distribution does not ship the upstream Python SDK, wheel, legacy installers, release pipeline or Python parity suite. Existing Studio installations that import the SDK need a separate integration. The complete upstream tests and development policies remain on [main](https://github.com/wenn-id/comicsol/tree/main). Native tests cover a subset of those guarantees. Do not use this branch as a release qualification or merge it over main.
+[Candidate workflow](.github/workflows/native.yml) builds Linux x86-64, Windows x86-64 and macOS arm64 packages. Check the run for your commit before relying on a platform. Packages are unsigned test artifacts. The [qualification guide](docs/native.md) covers verification, packaging, install safety, replaying a reviewed two-page sample, and benchmarking.
+
+[StudioEngine](rust/status/src/mcp.rs) is the local Rust library adapter for the same tool contract. The separate Studio web application still imports the legacy engine. See [integration boundaries](docs/native.md#studio).
+
+This branch is independent of the signed release channel. The original Python SDK, wheel, tests and release orchestration remain on [main](https://github.com/wenn-id/comicsol/tree/main). No release or migration of existing installations is implied by a successful native build.

@@ -86,7 +86,10 @@ foreach(source adler32 crc32 deflate trees zutil)
     list(APPEND archive_zlib_sources "${archive_zlib}/${source}.c")
 endforeach()
 set_source_files_properties(${archive_zlib_sources} PROPERTIES GENERATED TRUE)
-set_source_files_properties(${archive_zlib_sources} archive_zip.c PROPERTIES COMPILE_DEFINITIONS Z_PREFIX)
+# Z_PREFIX leaves z_errmsg global in 1.3.1. Keep it separate from the
+# raster backend's static zlib-ng on Windows and macOS.
+set_source_files_properties(${archive_zlib_sources} archive_zip.c PROPERTIES
+    COMPILE_DEFINITIONS "Z_PREFIX;z_errmsg=cs_archive_z_errmsg")
 set_source_files_properties(archive_zip.c PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_BINARY_DIR}")
 target_sources(comic_sol_raster PRIVATE archive_zip.c ${archive_zlib_sources})
 add_dependencies(comic_sol_raster archive_zlib_source)
