@@ -143,10 +143,11 @@ availability and features through declared tool metadata.
 ## ComfyUI local reference executor (experimental)
 
 This route is available only from a Comic Sol repository checkout; it is not a bundled
-host engine. Comic Sol includes the agent-managed ComfyUI adapter as a reference
+host engine. Comic Sol includes the agent-managed ComfyUI adapter on `main` as a reference
 implementation of the existing `external-tool` handoff contract. It remains outside
-`scripts/`, `comic_sol_product/`, the deterministic wheel, and the MCP surface. For a
-prepared generation job, use the launch instructions in the [integration README](https://github.com/wenn-id/comicsol/blob/main/integrations/comfyui-local/README.md).
+the native Rust + Blood engine (`rust/`, `workflow/`), the native binary archive, and
+the 18-tool MCP surface. For a prepared generation job, use the launch instructions in
+the [integration README](https://github.com/wenn-id/comicsol/blob/main/integrations/comfyui-local/README.md).
 
 Before invoking it, run `handoff inspect` as `comic-sol handoff inspect PROJECT`, select
 only a reported job whose effective `status` is `ready`, and pass `PROJECT/<jobs[].path>`

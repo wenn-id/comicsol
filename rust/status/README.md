@@ -1,79 +1,58 @@
-# Native Comic Sol CLI
+# Native Comic Sol CLI (`rust/status`)
 
-Build from this distribution with Blood 0.0.26, Clang 16+, a Rust toolchain, a matching C compiler
-and linker, and CMake 3.22 or later. Linux also needs a C++ compiler and the
-system zlib development package.
-Rust owns schema versions, JSON limits, transaction settings and CLI errors.
-The build compiles the Blood workflow
-and embeds the original Agent Skill bundle. The executable
-uses no Python interpreter or Python extension at runtime.
+Build from this distribution with Blood `0.0.26`, Clang 16+, Rust `1.101.0`, a
+matching C/C++ toolchain, and CMake 3.22+. Linux also requires system zlib
+development headers and optionally FriBiDi (`libfribidi.so.0`) for complex
+script shaping.
+
+Rust owns schema versions, JSON/raster/journal resource limits, transaction
+recovery, CLI/MCP/Studio gateways, validation, deterministic page QA, and PDF
+export. The build compiles `workflow/main.blood` offline and embeds the Agent
+Skill bundle. The resulting binary requires **no Python interpreter or extension
+at runtime**.
+
+## Commands
 
 ```sh
 cargo build --release --locked --manifest-path rust/status/Cargo.toml
-rust/status/target/release/comic-sol --json status PATH_TO_PROJECT
-rust/status/target/release/comic-sol --json validate PATH_TO_PROJECT --stage storyboard
-rust/status/target/release/comic-sol --json resume PATH_TO_PROJECT
-rust/status/target/release/comic-sol --json finalize PATH_TO_PROJECT
-rust/status/target/release/comic-sol mcp --root /absolute/project/root
+app="rust/status/target/release/comic-sol"
+
+"$app" --json doctor --output-root /abs/projects
+"$app" --json status PATH_TO_PROJECT
+"$app" --json validate PATH_TO_PROJECT --stage all
+"$app" --json resume PATH_TO_PROJECT
+"$app" --json finalize PATH_TO_PROJECT
+"$app" --json dogfood summary --report r1.json --report r2.json --json-output out.json --markdown-output out.md
+"$app" --json skill page-quality PATH_TO_PROJECT --context --page 1
+"$app" --json skill migrate-schema PATH_TO_PROJECT
+"$app" mcp --root /abs/project/root
+"$app" studio --root /abs/studio/data-root
 ```
 
-On Windows, run `rust/status/target/release/comic-sol.exe`. The binary implements
-the installed CLI with human and JSON output, including initialization, plan
-binding, all handoff and dogfood commands, integration setup, repair and
-uninstall, skill placement, and the 18 MCP tools over stdio. Validation uses the
-same project lock and journal recovery and preserves the sorted JSON issue
-format across all six stage selectors. It verifies handoff jobs, receipts and
-locked scope, panel QA and repair plans, character provenance, lettering and
-typography, page QA, and published artifact bindings.
+## Capabilities & Guarantees
 
-JSON resume computes the reusable stages from the existing cache. When a
-blocker is resolved, it publishes cache, event and manifest updates through the
-same journal format used by Python. A pending image capability leaves the
-project blocked. Generated artifacts and accepted rasters stay on disk. If
-`logs/events.jsonl` is a directory, resume rejects the target before publishing
-any project changes.
+- **CLI + Agent Skill (`comic-sol skill`)**: full lifecycle (`init`, `status`,
+  `bind-plan`, `validate`, `resume`, `finalize`), handoff (`prepare`, `inspect`,
+  `export`, `import`, `accept-result`, `record-failure`), dogfood (`preview`,
+  `report`, `validate`, `summary`), client config (`setup`, `repair`,
+  `uninstall`), skill installation (`skill-install`, `skill-uninstall`),
+  character identity & QA, reference strategy, panel normalization, repair
+  strategy, SFX repair, deterministic schema-2.1 page QA builder & `2.0 -> 2.1`
+  migration, and project schema `1.0 -> 1.1` migration.
+- **Frozen 18-tool MCP server**: `comic-sol mcp --root <abs_root>` and Rust
+  `StudioEngine`.
+- **Full Studio gateway**: `comic-sol studio --root <abs_data_root>` and Rust
+  `StudioGateway`, pinning `projects/`, `staging/`, and `project-exports/` via
+  `cap-primitives` directory handles.
+- **Guarded crash recovery**: newest-first journal replay, SHA-256 backup/staged
+  guards against intervening newer work, append suffix guards, `writes-resumed`
+  protection, and quarantine (`journal.quarantined*.json`) of unsafe journals.
+- **Native raster backend**: FreeType 2.14.3 (FTL), libjpeg-turbo 3.2.0, Pillow
+  13.0.0 standalone C drawing routines, prefixed zlib 1.3.1, zlib-ng 2.3.3
+  (Windows/macOS), and HarfBuzz 14.5.0 + Raqm 0.11.0 (Linux, with optional
+  dynamic `libfribidi.so.0`). `doctor` reports `raster.details.shaping` as
+  `"raqm"` or `"basic"`.
 
-JSON finalize uses the same lock and journal format to letter panels, compose
-ordered pages, export a verified 150-DPI PDF, and publish the QA report. It
-requires a current agent-produced page QA record for each composed page before
-export. When lettering or composition changes a reviewed artifact, review the
-new page and publish a current QA record before running finalize again.
-
-Finalize links FreeType 2.14.3, libjpeg-turbo 3.2.0, and Pillow 13.0.0's
-standalone polygon and ellipse routines statically. The Windows build uses
-BASIC font layout and zlib-ng 2.3.3. The Linux build uses the system
-`libz.so.1` and enables RAQM 0.11.0 with the bundled HarfBuzz 14.5.0 when it
-can load the system FriBiDi library, as the Pillow Linux wheel does. Linux
-uses BASIC layout when FriBiDi is unavailable.
-
-The build verifies source archive hashes. Set `COMIC_SOL_CODEC_ARCHIVES` to a
-directory containing the platform's pinned archives from the
-[native raster dependency lock](../../requirements/locks/native-raster.cmake)
-for an offline build. CMake uses the compiler and generator from its normal
-environment. When cross-compiling, set `CMAKE_TOOLCHAIN_FILE` to a toolchain
-matching the Cargo target.
-
-The finalize suite compares lettering geometry, composed PNGs, and PDFs
-against the platform's Pillow 13.0.0 reference. When the composition stage
-reruns, it publishes the encoded PNG and its hash together. A changed hash
-requires a new page review.
-
-Doctor reports the native runtime, raster codecs, and MCP server. Resume
-suggests the native `finalize` command when deterministic stages need rerunning.
-Handoff export uses a prefixed zlib 1.3.1 compressor to match the reference ZIP
-bytes. Archive extraction validates hashes, CRCs, resource bounds, and project
-schema in a private staging directory before publication.
-
-The Agent Skill uses this executable for the full deterministic workflow.
-`comic-sol skill --help` lists its lifecycle, character identity and QA,
-reference selection, normalization, repair, lettering, and export commands.
-`comic-sol skill-install --target CLIENT --scope user` installs the instructions,
-templates, and fonts. It upgrades intact older installations in place. The
-Python package remains available as an independent reference implementation.
-
-Status accepts current and legacy manifests, including manifests without a
-schema version. It holds the existing project lock through transaction recovery
-and the manifest read. Recovery recognizes journals written by the Python engine
-and checks all rollback paths before making changes.
-
-Run both native test suites as described in the [root README](../../README.md).
+For offline builds, point `COMIC_SOL_CODEC_ARCHIVES` to a directory containing
+the SHA-256 verified archives listed in
+[`requirements/locks/native-raster.cmake`](../../requirements/locks/native-raster.cmake).

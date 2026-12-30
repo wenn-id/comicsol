@@ -1,14 +1,27 @@
-use comic_sol_native_status::StudioEngine;
+use comic_sol_native_status::{StudioEngine, StudioGateway};
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::{
+    fs,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+fn temp_dir(label: &str) -> std::path::PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
+        "comic-sol-{label}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&path).unwrap();
+    path
+}
 
 #[test]
 fn studio_contract_and_root_isolation() {
-    let temp = std::env::temp_dir()
-        .canonicalize()
-        .unwrap()
-        .join(format!("comic-sol-studio-{}", std::process::id()));
-    fs::create_dir(&temp).unwrap();
+    let temp = temp_dir("studio");
     let a = StudioEngine::open(&temp.join("one")).unwrap();
     let b = StudioEngine::open(&temp.join("two")).unwrap();
     assert_eq!(a.tools().len(), 18);
@@ -52,5 +65,444 @@ fn studio_contract_and_root_isolation() {
         assert!(a.call(&input).is_err());
     }
     drop((a, b));
+    fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
+fn studio_gateway_full_lifecycle_and_stdio_protocol() {
+    let temp = temp_dir("studio-gw");
+    assert!(StudioGateway::open(Path::new("relative")).is_err());
+    let gw = StudioGateway::open(&temp).unwrap();
+
+    // 1. Metadata & secret scanner.
+    let meta = gw.dispatch("studio.meta", &json!({})).unwrap();
+    assert_eq!(meta["protocol_version"], "1.0");
+    assert_eq!(meta["archive_suffix"], ".comic-sol-handoff");
+    assert_eq!(meta["panel_check_ids"].as_array().unwrap().len(), 7);
+    assert_eq!(meta["page_check_ids"].as_array().unwrap().len(), 10);
+    assert_eq!(
+        gw.dispatch(
+            "narrative.check_secret",
+            &json!({"text": "sk-1234567890abcdef1234"})
+        )
+        .unwrap()["has_secret"],
+        true
+    );
+    assert_eq!(
+        gw.dispatch(
+            "narrative.check_secret",
+            &json!({"text": "Quiet rooftop dusk."})
+        )
+        .unwrap()["has_secret"],
+        false
+    );
+
+    // 2. Create blank project inside container `c1` -> strictly read-only snapshot never creates lock!
+    let created = gw
+        .dispatch(
+            "project.create",
+            &json!({
+                "container": "c1",
+                "title": "Studio Full Flow",
+                "source_text": "Ilya guards a rooftop seedling.",
+                "request_settings": {"language": "en", "mode": "short_prompt"},
+                "page_count": 1,
+            }),
+        )
+        .unwrap();
+    let storage_name = created["storage_name"].as_str().unwrap().to_owned();
+    let project_path = temp.join("projects").join(&storage_name);
+    let _ = fs::remove_file(project_path.join(".comic-sol.lock"));
+    let snap = gw
+        .dispatch("project.snapshot", &json!({"storage_name": storage_name}))
+        .unwrap();
+    assert_eq!(snap["status"], "INIT");
+    assert!(
+        !project_path.join(".comic-sol.lock").exists(),
+        "project.snapshot must remain strictly read-only and never create .comic-sol.lock"
+    );
+
+    // 3. Planning input + atomic first plan update (uses starter templates as valid 4-doc bundle).
+    let plan_input = gw
+        .dispatch(
+            "project.planning_input",
+            &json!({"storage_name": storage_name}),
+        )
+        .unwrap();
+    assert_eq!(plan_input["title"], "Studio Full Flow");
+    assert_eq!(plan_input["page_count"], 1);
+
+    let story_str =
+        include_str!("../../../templates/starters/v1/minimal-one-page/plan/story-plan.json");
+    let bible_str =
+        include_str!("../../../templates/starters/v1/minimal-one-page/plan/character-bible.json");
+    let board_str =
+        include_str!("../../../templates/starters/v1/minimal-one-page/plan/storyboard.json");
+    let bible_val: Value = serde_json::from_str(bible_str).unwrap();
+    let ch = &bible_val["characters"][0];
+    let fp = &ch["visual_fingerprint"];
+    // Build canonical identity pack matching bible fingerprint.
+    let fp_compact = serde_json::to_vec(fp).unwrap();
+    let mut fp_sorted: Value = serde_json::from_slice(&fp_compact).unwrap();
+    let _ = &mut fp_sorted;
+    // Derive exact fingerprint sha via a quick starter init or reuse standard helper by creating a starter project:
+    let starter = gw
+        .dispatch(
+            "project.create",
+            &json!({"container": "c_starter", "title": "Starter", "starter": "minimal-one-page"}),
+        )
+        .unwrap();
+    let starter_storage = starter["storage_name"].as_str().unwrap().to_owned();
+    let starter_path = temp.join("projects").join(&starter_storage);
+    // Run CLI character-identity --derive --allow-missing-references to get exact identity pack JSON.
+    let exe = std::env::var_os("COMIC_SOL_NATIVE_TEST_EXE")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_comic-sol").into());
+    let out = Command::new(&exe)
+        .args([
+            "--json",
+            "skill",
+            "character-identity",
+            starter_path.to_str().unwrap(),
+            "--derive",
+            "--allow-missing-references",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let pack_str =
+        fs::read_to_string(starter_path.join("plan/character-identity-pack.json")).unwrap();
+
+    let updated = gw
+        .dispatch(
+            "project.update_plan",
+            &json!({
+                "storage_name": storage_name,
+                "plan": {
+                    "storyPlan": story_str,
+                    "characterBible": bible_str,
+                    "storyboard": board_str,
+                    "visualIdentityPack": pack_str,
+                }
+            }),
+        )
+        .unwrap();
+    assert_eq!(updated["changed"], true);
+    assert_eq!(updated["snapshot"]["status"], "STORYBOARDED");
+    assert_eq!(updated["snapshot"]["panel_count"], 1);
+    assert!(project_path.join("prompts/references/ilya.txt").is_file());
+    assert!(project_path.join("prompts/panels/p01-01.txt").is_file());
+
+    // 4. Handoff prepare (reference phase) + raster validate/normalize + structured CS-HANDOFF-003 error!
+    let prep_ref = gw
+        .dispatch("handoff.prepare", &json!({"storage_name": storage_name}))
+        .unwrap();
+    assert_eq!(prep_ref["prepared"]["phase"], "reference");
+    let ref_job_id = prep_ref["ready_requests"][0]["job_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Stage an undersized raster -> must fail with CS-HANDOFF-003 and structured `issues` starting with "result raster:"!
+    let small_path = temp.join("staging/too-small.png");
+    image::RgbImage::from_pixel(128, 128, image::Rgb([80, 90, 100]))
+        .save(&small_path)
+        .unwrap();
+    let bad_frame = gw.handle_frame(
+        &serde_json::to_vec(&json!({
+            "id": "sub-bad",
+            "op": "handoff.submit_raster",
+            "params": {
+                "storage_name": storage_name,
+                "job_id": ref_job_id,
+                "staging_raster": "too-small.png",
+                "media_type": "image/png",
+                "capabilities_used": {"dimensions": false, "localized_edit": false, "reference_images": false}
+            }
+        }))
+        .unwrap(),
+    );
+    assert_eq!(bad_frame["ok"], false);
+    assert_eq!(bad_frame["error"]["code"], "CS-HANDOFF-003");
+    assert_eq!(bad_frame["error"]["exception"], "HandoffResultError");
+    let issues = bad_frame["error"]["issues"].as_array().unwrap();
+    assert!(
+        issues
+            .iter()
+            .all(|v| v.as_str().unwrap().starts_with("result raster:")),
+        "expected 'result raster:' prefix in {issues:?}"
+    );
+
+    // Stage a valid JPEG -> normalize to opaque 1024x1024 PNG via Studio `raster.normalize` (no Pillow needed!).
+    image::RgbImage::from_pixel(512, 512, image::Rgb([40, 70, 110]))
+        .save(temp.join("staging/ref-raw.jpg"))
+        .unwrap();
+    let val_res = gw
+        .dispatch(
+            "raster.validate",
+            &json!({"staging_input": "ref-raw.jpg", "min_dimension": 512}),
+        )
+        .unwrap();
+    assert_eq!(val_res["format"], "JPEG");
+    let norm_res = gw
+        .dispatch(
+            "raster.normalize",
+            &json!({
+                "staging_input": "ref-raw.jpg",
+                "staging_output": "ref-clean.png",
+                "width": 1024,
+                "height": 1024,
+                "mode": "exact",
+            }),
+        )
+        .unwrap();
+    assert_eq!(norm_res["width"], 1024);
+
+    // Submit reference raster.
+    let sub_ref = gw
+        .dispatch(
+            "handoff.submit_raster",
+            &json!({
+                "storage_name": storage_name,
+                "job_id": ref_job_id,
+                "staging_raster": "ref-clean.png",
+                "media_type": "image/png",
+                "capabilities_used": {"dimensions": false, "localized_edit": false, "reference_images": false}
+            }),
+        )
+        .unwrap();
+    assert_eq!(sub_ref["duplicate"], false);
+
+    // 5. Handoff prepare (panel phase) + submit panel raster + accepted_raster + committed_promotion.
+    let prep_panel = gw
+        .dispatch("handoff.prepare", &json!({"storage_name": storage_name}))
+        .unwrap();
+    assert_eq!(prep_panel["prepared"]["phase"], "panel");
+    let panel_req = &prep_panel["ready_requests"][0];
+    let panel_job_id = panel_req["job_id"].as_str().unwrap().to_owned();
+    let pw = panel_req["width"].as_u64().unwrap() as u32;
+    let ph = panel_req["height"].as_u64().unwrap() as u32;
+    image::RgbImage::from_pixel(pw, ph, image::Rgb([30, 55, 85]))
+        .save(temp.join("staging/panel-01.png"))
+        .unwrap();
+
+    let sub_panel = gw
+        .dispatch(
+            "handoff.submit_raster",
+            &json!({
+                "storage_name": storage_name,
+                "job_id": panel_job_id,
+                "staging_raster": "panel-01.png",
+                "media_type": "image/png",
+                "capabilities_used": {"dimensions": true, "localized_edit": false, "reference_images": true}
+            }),
+        )
+        .unwrap();
+    assert_eq!(sub_panel["promoted_path"], "panels/raw/p01-01.png");
+    let panel_sha = sub_panel["accepted"]["raster_sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let accepted_copy = gw
+        .dispatch(
+            "handoff.accepted_raster",
+            &json!({
+                "storage_name": storage_name,
+                "job_id": panel_job_id,
+                "staging_output": "accepted-copy.png",
+            }),
+        )
+        .unwrap();
+    assert_eq!(accepted_copy["sha256"], panel_sha);
+    assert!(temp.join("staging/accepted-copy.png").is_file());
+
+    let committed = gw
+        .dispatch(
+            "handoff.committed_promotion",
+            &json!({
+                "storage_name": storage_name,
+                "job_id": panel_job_id,
+                "expected_checksum": panel_sha,
+            }),
+        )
+        .unwrap();
+    assert_eq!(committed["committed"], true);
+    assert_eq!(committed["details"]["promoted"], true);
+
+    // 6. Panel review input + atomic publish_panel (auto-normalizes & transitions to QA_READY!).
+    let p_in = gw
+        .dispatch(
+            "review.panel_input",
+            &json!({"storage_name": storage_name, "panel_id": "p01-01"}),
+        )
+        .unwrap();
+    let mut assessments = Vec::new();
+    for person in p_in["context"]["characters"].as_array().unwrap() {
+        for t in person["traits"].as_array().unwrap() {
+            assessments.push(json!({
+                "character_id": person["character_id"],
+                "trait": t["trait"],
+                "result": "pass",
+                "severity": "error",
+                "evidence": format!("Studio review matched {}", t["trait"]),
+            }));
+        }
+    }
+    let panel_checks: Vec<Value> = [
+        "character-identity",
+        "anatomy",
+        "action",
+        "composition",
+        "continuity",
+        "text-free",
+        "technical",
+    ]
+    .into_iter()
+    .map(|id| {
+        json!({
+            "id": id,
+            "result": "pass",
+            "severity": "error",
+            "evidence": format!("Studio panel check passed for {id}"),
+            "method": "studio-visual-review",
+            "reviewer": "studio-reviewer",
+            "regions": [],
+        })
+    })
+    .collect();
+    let p_pub = gw
+        .dispatch(
+            "review.publish_panel",
+            &json!({
+                "storage_name": storage_name,
+                "panel_id": "p01-01",
+                "checks": panel_checks,
+                "character_assessments": assessments,
+            }),
+        )
+        .unwrap();
+    assert_eq!(p_pub["decision"], "accept");
+    assert_eq!(p_pub["snapshot"]["status"], "QA_READY");
+
+    // 7. Prepare pages (letter + compose -> COMPOSED).
+    let prep_pages = gw
+        .dispatch("pages.prepare", &json!({"storage_name": storage_name}))
+        .unwrap();
+    assert_eq!(prep_pages["snapshot"]["status"], "COMPOSED");
+
+    // 8. Page review input + publish native Page QA 2.1.
+    let pg_in = gw
+        .dispatch(
+            "review.page_input",
+            &json!({"storage_name": storage_name, "page_number": 1, "staging_output": "page1.png"}),
+        )
+        .unwrap();
+    assert!(temp.join("staging/page1.png").is_file());
+    let mut tail_regions = Vec::new();
+    for t in pg_in["dialogue_targets"].as_array().unwrap() {
+        let mut r = t.clone();
+        r["result"] = "pass".into();
+        tail_regions.push(r);
+    }
+    let pg_pub = gw
+        .dispatch(
+            "review.publish_page",
+            &json!({
+                "storage_name": storage_name,
+                "page_number": 1,
+                "reviewer": "studio-reviewer",
+                "checks": [
+                    {
+                        "id": "face-action-obstruction",
+                        "result": "pass",
+                        "severity": "error",
+                        "evidence": "Caption sits cleanly above character silhouette.",
+                        "method": "studio-visual-review",
+                        "reviewer": "studio-reviewer",
+                        "regions": [{"scope": "page"}],
+                    },
+                    {
+                        "id": "bubble-tail-direction",
+                        "result": "pass",
+                        "severity": "error",
+                        "evidence": "No dialogue tails present on page one.",
+                        "method": "studio-visual-review",
+                        "reviewer": "studio-reviewer",
+                        "regions": tail_regions,
+                    },
+                    {
+                        "id": "accidental-text-watermark",
+                        "result": "pass",
+                        "severity": "error",
+                        "evidence": "No accidental text or watermarks visible.",
+                        "method": "studio-visual-review",
+                        "reviewer": "studio-reviewer",
+                        "regions": [{"scope": "page"}],
+                    },
+                ]
+            }),
+        )
+        .unwrap();
+    assert_eq!(pg_pub["record"]["decision"], "accept");
+
+    // 9. Finalize + Export (pdf & archive) + Re-import via `comic-sol studio` stdio subprocess!
+    let finalized = gw
+        .dispatch("project.finalize", &json!({"storage_name": storage_name}))
+        .unwrap();
+    assert_eq!(finalized["snapshot"]["status"], "COMPLETE");
+
+    let exported = gw
+        .dispatch(
+            "project.export",
+            &json!({
+                "storage_name": storage_name,
+                "formats": ["pdf", "archive"],
+                "export_dir_name": "proj1",
+                "revision": 7,
+            }),
+        )
+        .unwrap();
+    let archive_rel = exported["outputs"]["archive"]["export_relative_path"]
+        .as_str()
+        .unwrap();
+    let archive_name = exported["outputs"]["archive"]["filename"].as_str().unwrap();
+    fs::copy(
+        temp.join("project-exports").join(archive_rel),
+        temp.join("staging").join(archive_name),
+    )
+    .unwrap();
+
+    // Test live `comic-sol studio --root` stdio subprocess for import + traversal rejection!
+    let mut child = Command::new(&exe)
+        .args(["studio", "--root", temp.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for frame in [
+        json!({"id": 1, "op": "studio.meta", "params": {}}),
+        json!({"id": 2, "op": "project.import", "params": {"container": "c2", "staging_archive": archive_name}}),
+        json!({"id": 3, "op": "project.snapshot", "params": {"storage_name": "../escape"}}),
+        json!({"id": 4, "op": "raster.validate", "params": {"staging_input": "../escape.png"}}),
+    ] {
+        writeln!(stdin, "{}", serde_json::to_string(&frame).unwrap()).unwrap();
+    }
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let replies: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 4);
+    assert_eq!(replies[0]["ok"], true);
+    assert_eq!(replies[1]["ok"], true);
+    assert_eq!(replies[1]["data"]["snapshot"]["status"], "COMPLETE");
+    assert_eq!(replies[2]["ok"], false);
+    assert_eq!(replies[3]["ok"], false);
+
+    drop(gw);
     fs::remove_dir_all(temp).unwrap();
 }

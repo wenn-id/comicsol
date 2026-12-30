@@ -111,7 +111,11 @@ pub fn transition(
     Ok(state)
 }
 
-pub fn invalidate(locked: &LockedProject, mut state: Value, stage: &str) -> Result<Value> {
+pub(crate) fn invalidate_changes(
+    root: &File,
+    state: &mut Value,
+    stage: &str,
+) -> Result<(Vec<Change>, Vec<&'static str>)> {
     if state["status"] == "BLOCKED" {
         return Err(Error::invalid(
             "cannot invalidate a BLOCKED project; resume it first",
@@ -120,16 +124,15 @@ pub fn invalidate(locked: &LockedProject, mut state: Value, stage: &str) -> Resu
     let index = definitions()
         .iter()
         .position(|definition| definition.name == stage)
-        .expect("validated resume stage");
+        .ok_or_else(|| Error::invalid("unknown resume stage"))?;
     let stages = &definitions()[index..];
-    let root = locked.root();
     let (mut cache, exists) = resume::stages::cache(root)?;
     let removed: Vec<_> = stages
         .iter()
         .flat_map(|definition| definition.artifacts.iter().copied())
         .filter(|name| state["artifacts"].get(name).is_some())
         .collect();
-    resume::invalidate(&mut state, &mut cache, stages)?;
+    resume::invalidate(state, &mut cache, stages)?;
     let mut target = stages[0].rewind;
     if target == "REFERENCES_READY" && !resume::stages::references_ready(root) {
         target = "STORYBOARDED";
@@ -147,7 +150,12 @@ pub fn invalidate(locked: &LockedProject, mut state: Value, stage: &str) -> Resu
     if exists {
         changes.push(Change::Replace(CACHE.into(), manifest::canonical(&cache)));
     }
-    changes.push(Change::Replace(PROJECT.into(), manifest::canonical(&state)));
+    changes.push(Change::Replace(PROJECT.into(), manifest::canonical(state)));
+    Ok((changes, removed))
+}
+
+pub fn invalidate(locked: &LockedProject, mut state: Value, stage: &str) -> Result<Value> {
+    let (changes, removed) = invalidate_changes(locked.root(), &mut state, stage)?;
     publish(locked, "invalidate", changes)?;
     Ok(json!(removed))
 }
@@ -620,6 +628,11 @@ fn read_bytes(root: &File, path: &str) -> Result<Option<Vec<u8>>> {
         return Ok(None);
     };
     let stream = project_fs::open_file(&parent, &leaf, false, false)?;
+    if stream.metadata()?.len() > MAX_RASTER {
+        return Err(Error::limit(format!(
+            "the encoded raster size limit of {MAX_RASTER} bytes"
+        )));
+    }
     let mut bytes = Vec::new();
     stream.take(MAX_RASTER + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_RASTER {

@@ -9,6 +9,27 @@ use crate::error::{Error, Result};
 use crate::project_fs::{self, LockedProject};
 use crate::validation::{items, repair};
 
+pub(crate) fn write_project_plan(locked: &LockedProject, can_edit: bool) -> Result<Value> {
+    let root = locked.root();
+    let board = document(root, BOARD)?;
+    let panels = repair::board_panels(&board)
+        .ok_or_else(|| Error::invalid("storyboard panels must have unique string IDs"))?;
+    let mut plans = Vec::new();
+    for panel in panels {
+        let id = panel_id(panel["id"].as_str().expect("checked panel ID"))?;
+        let path = format!("qa/panels/{id}.json");
+        if let Some((parent, name)) = project_fs::target(root, Path::new(&path), false)?
+            && project_fs::metadata(&parent, Path::new(name))?.is_some()
+        {
+            let record = document(root, &path)?;
+            plans.push(derive(root, &record, id, can_edit)?);
+        }
+    }
+    let plan = json!({"panels":plans, "schema_version":"1.0"});
+    write_record(locked, "repair-plan", repair::PATH, &plan)?;
+    Ok(plan)
+}
+
 pub(super) fn run(locked: &LockedProject, args: &Arguments) -> Result<Value> {
     one_action(args, &["panel", "plan", "check"])?;
     let root = locked.root();

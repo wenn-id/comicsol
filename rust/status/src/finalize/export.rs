@@ -131,7 +131,7 @@ pub(super) fn unbound(locked: &LockedProject, project: &Value) -> Result<Vec<u8>
     let count = project["settings"]["page_count"]
         .as_u64()
         .and_then(|n| usize::try_from(n).ok())
-        .filter(|&n| n > 0)
+        .filter(|&n| (1..=4).contains(&n))
         .ok_or_else(|| Error::export("manifest page count is invalid"))?;
     let numbers: Vec<_> = names(root, "pages")?
         .into_iter()

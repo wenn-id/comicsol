@@ -142,16 +142,16 @@ impl Fonts {
         for entry in extensions {
             let raw = entry
                 .to_str()
-                .ok_or_else(|| Error::invalid("font script override must be UTF-8"))?;
+                .ok_or_else(|| Error::typography("font script override must be UTF-8"))?;
             let (script, path) = raw
                 .split_once('=')
                 .map(|(a, b)| (a.trim(), b.trim()))
                 .filter(|(a, b)| !a.is_empty() && !b.is_empty())
                 .ok_or_else(|| {
-                    Error::invalid(format!("font script override must be SCRIPT=PATH: {raw}"))
+                    Error::typography(format!("font script override must be SCRIPT=PATH: {raw}"))
                 })?;
             if script_faces.contains_key(script) {
-                return Err(Error::invalid(format!(
+                return Err(Error::typography(format!(
                     "font script override is duplicated: {script}"
                 )));
             }
@@ -159,7 +159,7 @@ impl Fonts {
                 .iter()
                 .any(|&(_, _, name, linear, ..)| name == script && linear)
             {
-                return Err(Error::invalid(format!(
+                return Err(Error::typography(format!(
                     "font policy script extension cannot be lettered: {script}"
                 )));
             }
@@ -423,6 +423,9 @@ fn load_font(path: &Path) -> Result<(Font, String, String)> {
     const MAX_FONT: u64 = 32 * 1024 * 1024;
     let (parent, name) = crate::project_fs::external_target(path)?;
     let file = crate::project_fs::open_file(&parent, Path::new(&name), false, false)?;
+    if file.metadata()?.len() > MAX_FONT {
+        return Err(Error::limit("the font byte limit"));
+    }
     let mut bytes = Vec::new();
     file.take(MAX_FONT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_FONT {

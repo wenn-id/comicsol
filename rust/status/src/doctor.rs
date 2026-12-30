@@ -33,7 +33,7 @@ pub fn for_mcp(root: &Path, directory: &std::fs::File, observation: &Value) -> V
         {
             observation.clone()
         } else {
-            json!({"status":"detection_failed","name":null,"supports_reference_images":false,"supports_dimensions":false})
+            json!({"status":"not_checked","name":null,"supports_reference_images":false,"supports_dimensions":false})
         }
     });
     report(root, probe(directory), capability)
@@ -112,6 +112,14 @@ fn report(root: &Path, writable: crate::error::Result<()>, observation: Option<V
     );
     starter_check["details"] = json!({"available":starters,"version":"v1"});
     let (capability, human_capability) = image_diagnostic(observation);
+    let shaping = crate::finalize::native::shaping_backend();
+    let mut raster_check = check(
+        "raster",
+        "pass",
+        "Native raster codecs are linked.",
+        NO_ACTION,
+    );
+    raster_check["details"] = json!({"shaping": shaping});
     let checks = [
         check(
             "runtime",
@@ -119,12 +127,7 @@ fn report(root: &Path, writable: crate::error::Result<()>, observation: Option<V
             "Native Rust Comic Sol runtime",
             NO_ACTION,
         ),
-        check(
-            "raster",
-            "pass",
-            "Native raster codecs are linked.",
-            NO_ACTION,
-        ),
+        raster_check,
         checked(
             "fonts",
             font_ok,

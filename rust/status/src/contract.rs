@@ -73,6 +73,13 @@ pub const QUALITY: [&str; 5] = [
     "A required deterministic or visual quality check reported a failure.",
     "Review the QA evidence, correct the failing artifact, and rerun QA.",
 ];
+pub const IMAGE: [&str; 5] = [
+    "CS-IMG-001",
+    "image-error",
+    "An image operation could not complete.",
+    "An image asset was missing, unreadable, or outside supported limits.",
+    "Use a supported image asset and retry the operation.",
+];
 pub const EXPORT: [&str; 5] = [
     "CS-EXPORT-001",
     "export-error",

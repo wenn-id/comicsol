@@ -61,6 +61,10 @@ impl Error {
         Self::new(&contract::QUALITY, 2, Some(detail.into()))
     }
 
+    pub fn image(detail: impl Into<String>) -> Self {
+        Self::new(&contract::IMAGE, 2, Some(detail.into()))
+    }
+
     pub fn export(detail: impl Into<String>) -> Self {
         Self::new(&contract::EXPORT, 2, Some(detail.into()))
     }
@@ -224,13 +228,18 @@ impl Error {
             "code": code, "category": category, "message": message,
             "reason": reason, "recovery": recovery, "command": command,
         });
+        let io_error = matches!(
+            self.definition[0],
+            "CS-PROJ-002" | "CS-PROJ-003" | "CS-PROJ-004"
+        );
         if let Some(detail) = self.detail {
-            if self.definition != &contract::HANDOFF_ARCHIVE
+            if !io_error
+                && self.definition != &contract::HANDOFF_ARCHIVE
                 && self.exception != "SkillVerificationError"
             {
                 error["detail"] = json!(detail);
             }
-            if !self.usage && self.exception != "SkillVerificationError" {
+            if !io_error && !self.usage && self.exception != "SkillVerificationError" {
                 error["legacy_category"] = json!("invalid-input");
             }
         }

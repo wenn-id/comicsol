@@ -48,7 +48,7 @@ const PROVENANCE_FIELDS: &[&str] = &[
     "reference_plan_sha256",
 ];
 
-pub(super) fn identity_issues(check: &Value, record: &Value) -> BTreeSet<&'static str> {
+pub(crate) fn identity_issues(check: &Value, record: &Value) -> BTreeSet<&'static str> {
     let mut issues = BTreeSet::new();
     let Some(provenance) = check.get("provenance") else {
         if !check["regions"].as_array().is_some_and(Vec::is_empty) {
@@ -516,7 +516,7 @@ fn bound(
     Some(value)
 }
 
-pub(super) fn provenance(root: &File, record: &Value) -> BTreeSet<String> {
+pub(crate) fn provenance(root: &File, record: &Value) -> BTreeSet<String> {
     let mut issues = BTreeSet::new();
     let Some(checks) = record["checks"].as_array() else {
         return BTreeSet::from(["panel checks must be an array".to_owned()]);

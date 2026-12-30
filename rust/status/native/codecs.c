@@ -24,12 +24,13 @@ int cs_png_deflate(const unsigned char *data, unsigned row, unsigned rows, int l
         return 0;
     }
     size_t input_size = (size_t)row * rows;
-    if (input_size > ULONG_MAX) {
+    if (!row || !rows || input_size / row != rows || input_size > (size_t)UINT_MAX
+        || input_size > (size_t)ULONG_MAX) {
         deflateEnd(&stream);
         return 0;
     }
     unsigned long bound = deflateBound(&stream, (unsigned long)input_size);
-    unsigned char *buffer = bound <= UINT_MAX ? malloc(bound) : NULL;
+    unsigned char *buffer = (bound >= input_size && bound <= UINT_MAX) ? malloc(bound) : NULL;
     if (!buffer) {
         deflateEnd(&stream);
         return 0;
@@ -41,6 +42,9 @@ int cs_png_deflate(const unsigned char *data, unsigned row, unsigned rows, int l
         stream.next_in = (z_const unsigned char *)data + (size_t)y * row;
         stream.avail_in = row;
         status = deflate(&stream, Z_NO_FLUSH);
+        if (status == Z_OK && stream.avail_in != 0) {
+            status = Z_BUF_ERROR;
+        }
     }
     if (status == Z_OK) {
         status = deflate(&stream, Z_FINISH);
@@ -127,7 +131,9 @@ static unsigned cmyk_channel(unsigned channel, unsigned black) {
 }
 
 int cs_jpeg_decode(const unsigned char *data, size_t len, unsigned width, unsigned height, Buffer *out) {
-    if (!len || len > ULONG_MAX) {
+    if (!data || !len || len > ULONG_MAX || !width || !height
+        || width > 65500u || height > 65500u
+        || (size_t)width * (size_t)height > (size_t)1600u * 2400u * 16u) {
         return 0;
     }
     JpegDecode *job = calloc(1, sizeof *job);
@@ -157,7 +163,7 @@ int cs_jpeg_decode(const unsigned char *data, size_t len, unsigned width, unsign
         longjmp(error.recovery, 1);
     }
     JSAMPARRAY cmyk_row = cmyk ? (*job->jpeg.mem->alloc_sarray)((j_common_ptr)&job->jpeg,
-                                                            JPOOL_IMAGE, width * 4, 1) : NULL;
+                                                            JPOOL_IMAGE, (JDIMENSION)((size_t)width * 4u), 1) : NULL;
     while (job->jpeg.output_scanline < height) {
         unsigned char *row = job->buffer + (size_t)job->jpeg.output_scanline * stride;
         if (cmyk) {

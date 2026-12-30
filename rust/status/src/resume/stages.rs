@@ -422,9 +422,10 @@ pub(crate) fn preserved_count(root: &File, project: &Value, cache: &Value) -> Re
         if !stale && stage.name == "generation" {
             stale = panel_needs_regeneration(root, project)?;
         }
-        if preserved == index && !stale {
-            preserved += 1;
+        if stale {
+            break;
         }
+        preserved += 1;
     }
     Ok(preserved)
 }

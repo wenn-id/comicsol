@@ -100,6 +100,12 @@ pub fn parse_journal_document(text: &str) -> Result<Value> {
 }
 
 fn parse_document_with_limits(text: &str, label: &str, limits: Limits) -> Result<Value> {
+    if text.len() > limits.bytes {
+        return Err(Error::limit(format!(
+            "the file size limit of {} bytes",
+            limits.bytes
+        )));
+    }
     check_structure(text, label, limits.entries)?;
     let value: Value = serde_json::from_str(text)
         .map_err(|error| Error::invalid(json_decode_detail(text, error)))?;
@@ -109,6 +115,12 @@ fn parse_document_with_limits(text: &str, label: &str, limits: Limits) -> Result
             Value::Object(fields) => pending.extend(fields.values()),
             Value::Array(items) => pending.extend(items),
             Value::String(text) if text.chars().count() > limits.string_chars => {
+                return Err(Error::limit(format!(
+                    "the JSON string length limit of {} characters",
+                    limits.string_chars
+                )));
+            }
+            Value::Number(number) if number.to_string().len() > limits.string_chars => {
                 return Err(Error::limit(format!(
                     "the JSON string length limit of {} characters",
                     limits.string_chars
@@ -254,6 +266,67 @@ pub fn supported_version(version: &Value) -> bool {
         version.as_str(),
         Some(contract::CURRENT_PROJECT_SCHEMA_VERSION | contract::LEGACY_PROJECT_SCHEMA_VERSION)
     )
+}
+
+pub(crate) fn migrate_project_in_memory(manifest: &Value) -> Result<Value> {
+    let mut source = manifest.clone();
+    let Some(object) = source.as_object_mut() else {
+        return Err(Error::invalid("project.json must contain a JSON object"));
+    };
+    let version = object
+        .get("schema_version")
+        .cloned()
+        .unwrap_or_else(|| contract::LEGACY_PROJECT_SCHEMA_VERSION.into());
+    if version == contract::CURRENT_PROJECT_SCHEMA_VERSION {
+        object.insert(
+            "schema_version".into(),
+            contract::CURRENT_PROJECT_SCHEMA_VERSION.into(),
+        );
+        return Ok(source);
+    }
+    if version != contract::LEGACY_PROJECT_SCHEMA_VERSION {
+        return Err(unsupported_version(&version));
+    }
+    if object.contains_key("handoff") {
+        return Err(Error::invalid(
+            "project schema 1.0 must not contain a handoff object",
+        ));
+    }
+    object.insert(
+        "handoff".into(),
+        serde_json::json!({
+            "contract_version": "1.0",
+            "locked_scope_sha256": null,
+            "manifest_path": null,
+        }),
+    );
+    object.insert(
+        "schema_version".into(),
+        contract::CURRENT_PROJECT_SCHEMA_VERSION.into(),
+    );
+    crate::validation::bound_manifest(&source)?;
+    Ok(source)
+}
+
+pub(crate) fn migrate_project_locked(
+    locked: &crate::project_fs::LockedProject,
+) -> Result<(Value, bool)> {
+    let current = read_project(locked.root(), false)?;
+    if current.get("schema_version").and_then(Value::as_str)
+        == Some(contract::CURRENT_PROJECT_SCHEMA_VERSION)
+    {
+        return Ok((current, false));
+    }
+    let migrated = migrate_project_in_memory(&current)?;
+    crate::recovery::publish(
+        locked,
+        "schema-migration",
+        vec![crate::recovery::Change::Replace(
+            "project.json".into(),
+            canonical(&migrated),
+        )],
+    )?;
+    Ok((migrated, true))
 }
 
 fn unsupported_version(version: &Value) -> Error {

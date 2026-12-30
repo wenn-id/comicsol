@@ -2,6 +2,18 @@
 // as release evidence. Only accept the local test's exact manifest and paths.
 use std::{env, fs, path::Path, process::Command};
 
+fn windows_shell() -> &'static str {
+    if Command::new("pwsh")
+        .arg("-Version")
+        .output()
+        .is_ok_and(|out| out.status.success())
+    {
+        "pwsh"
+    } else {
+        "powershell.exe"
+    }
+}
+
 fn main() {
     let args: Vec<_> = env::args_os().collect();
     if args.get(1).is_some_and(|v| v == "verify-blob") {
@@ -45,59 +57,78 @@ fn main() {
     assert!(file.ends_with(".zip") && Path::new(file).components().count() == 1);
     let bundle = home.join("signature-test");
     fs::write(&bundle, b"unsigned test fixture").unwrap();
-    let run = |uninstall: bool, valid: bool| {
-        let mut c = if cfg!(windows) {
-            let mut cmd = Command::new("pwsh");
-            cmd.args(["-NoProfile", "-NonInteractive", "-File"])
+    let shell = if cfg!(windows) { windows_shell() } else { "sh" };
+
+    let invoke =
+        |target_root: &Path, uninstall: bool, valid: bool, archive_override: Option<&Path>| {
+            let mut c = if cfg!(windows) {
+                let mut cmd = Command::new(shell);
+                cmd.args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ])
                 .arg(dist.join("install.ps1"))
                 .arg("-InstallRoot");
-            cmd
-        } else {
-            let mut cmd = Command::new("sh");
-            cmd.arg(dist.join("install.sh")).arg("--install-root");
-            cmd
-        };
-        c.arg(&root)
-            .current_dir(&home)
-            .env("HOME", &home)
-            .env("USERPROFILE", &home)
-            .env("COMIC_SOL_COSIGN", env::current_exe().unwrap())
-            .env("FIXTURE_SUMS", &sums)
-            .env("COMIC_SOL_OUTPUT_ROOT", &data);
-        if uninstall {
-            c.arg(if cfg!(windows) {
-                "-Uninstall"
+                cmd
             } else {
-                "--uninstall"
-            });
-        } else {
-            let flags = if cfg!(windows) {
-                ["-Archive", "-SHA256", "-Checksums", "-Signature"]
-            } else {
-                ["--archive", "--sha256", "--checksums", "--signature"]
+                let mut cmd = Command::new("sh");
+                cmd.arg(dist.join("install.sh")).arg("--install-root");
+                cmd
             };
-            c.arg(flags[0])
-                .arg(dist.join(file))
-                .arg(flags[1])
-                .arg(if valid {
-                    digest
+            c.arg(target_root)
+                .current_dir(&home)
+                .env("HOME", &home)
+                .env("USERPROFILE", &home)
+                .env("COMIC_SOL_COSIGN", env::current_exe().unwrap())
+                .env("FIXTURE_SUMS", &sums)
+                .env("COMIC_SOL_OUTPUT_ROOT", &data);
+            if uninstall {
+                c.arg(if cfg!(windows) {
+                    "-Uninstall"
                 } else {
-                    "0000000000000000000000000000000000000000000000000000000000000000"
-                })
-                .arg(flags[2])
-                .arg(&sums)
-                .arg(flags[3])
-                .arg(&bundle);
-        }
-        let out = c.output().unwrap();
-        assert_eq!(out.status.success(), valid, "{out:?}");
-        assert_eq!(fs::read(data.join("existing.txt")).unwrap(), b"user data");
-    };
+                    "--uninstall"
+                });
+            } else {
+                let flags = if cfg!(windows) {
+                    ["-Archive", "-SHA256", "-Checksums", "-Signature"]
+                } else {
+                    ["--archive", "--sha256", "--checksums", "--signature"]
+                };
+                c.arg(flags[0])
+                    .arg(archive_override.unwrap_or(&dist.join(file)))
+                    .arg(flags[1])
+                    .arg(if valid {
+                        digest
+                    } else {
+                        "0000000000000000000000000000000000000000000000000000000000000000"
+                    })
+                    .arg(flags[2])
+                    .arg(&sums)
+                    .arg(flags[3])
+                    .arg(&bundle);
+            }
+            let out = c.output().unwrap();
+            assert_eq!(out.status.success(), valid, "{out:?}");
+            assert_eq!(fs::read(data.join("existing.txt")).unwrap(), b"user data");
+        };
+
+    // 1. Clean uninstall on a non-existent nested install root must succeed idempotently.
+    let nested_missing = home.join("clean-missing/sub/runtime");
+    invoke(&nested_missing, true, true, None);
+    assert!(!home.join("clean-missing").exists());
+
+    // 2. Sensitive root ($HOME) must be refused on uninstall.
+    invoke(&home, true, false, None);
+
+    // 3. Clean install + idempotent upgrade/reinstall.
     let app = root
         .join("bin")
         .join(format!("comic-sol{}", env::consts::EXE_SUFFIX));
     for _ in 0..2 {
-        run(false, true);
+        invoke(&root, false, true, None);
         assert_eq!(
             fs::read(&app).unwrap(),
             fs::read(
@@ -107,7 +138,9 @@ fn main() {
             .unwrap()
         );
     }
-    run(false, false);
+
+    // 4. Failed install with wrong digest must preserve existing healthy runtime and user data.
+    invoke(&root, false, false, None);
     assert!(
         Command::new(&app)
             .arg("--json")
@@ -118,8 +151,18 @@ fn main() {
             .unwrap()
             .success()
     );
-    run(true, true);
+
+    // 5. Verify UTF-8 without BOM on active-version marker file.
+    let active_bytes = fs::read(root.join("active-version")).unwrap();
+    assert!(
+        !active_bytes.starts_with(&[0xEF, 0xBB, 0xBF]),
+        "active-version must not contain a UTF-8 BOM"
+    );
+
+    // 6. Clean uninstall + idempotent repeated uninstall.
+    invoke(&root, true, true, None);
     assert!(!app.exists());
-    run(true, true);
+    invoke(&root, true, true, None);
+
     fs::remove_dir_all(scratch).unwrap();
 }

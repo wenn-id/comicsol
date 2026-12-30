@@ -73,7 +73,7 @@ fn scope(region: &Value) -> Option<(&'static str, &str)> {
     }
 }
 
-pub(super) fn region_issues(check: &Value) -> BTreeSet<&'static str> {
+pub(crate) fn region_issues(check: &Value) -> BTreeSet<&'static str> {
     if check["id"] == IDENTITY {
         return BTreeSet::new();
     }

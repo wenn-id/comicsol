@@ -158,6 +158,22 @@ pub fn same_directory(left: &File, right: &File) -> io::Result<bool> {
     Ok(identity(left)? == identity(right)?)
 }
 
+pub fn atomic_write(parent: &File, name: &Path, bytes: &[u8]) -> Result<()> {
+    let stage = StagedDirectory::create(parent, "output")?;
+    let payload = Path::new("payload");
+    let mut stream = open_file(stage.file(), payload, true, true)?;
+    stream.write_all(bytes)?;
+    stream.sync_all()?;
+    drop(stream);
+    cap::rename(stage.file(), payload, parent, name)?;
+    sync_directory(parent)?;
+    Ok(())
+}
+
+pub fn remove_file(parent: &File, name: &Path) -> io::Result<()> {
+    cap::remove_file(parent, name)
+}
+
 pub fn write_external(path: &Path, project: &Path, bytes: &[u8]) -> Result<()> {
     let project = project_root(project)?;
     let output = std::path::absolute(path)?;
@@ -176,15 +192,7 @@ pub fn write_external(path: &Path, project: &Path, bytes: &[u8]) -> Result<()> {
         }
         return Err(Error::invalid("output must be a regular file"));
     }
-    let stage = StagedDirectory::create(&parent, "output")?;
-    let payload = Path::new("payload");
-    let mut stream = open_file(stage.file(), payload, true, true)?;
-    stream.write_all(bytes)?;
-    stream.sync_all()?;
-    drop(stream);
-    cap::rename(stage.file(), payload, &parent, name)?;
-    sync_directory(&parent)?;
-    Ok(())
+    atomic_write(&parent, name, bytes)
 }
 
 pub fn publish_noreplace(

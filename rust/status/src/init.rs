@@ -445,6 +445,11 @@ pub fn read_file(path: &Path, maximum: usize) -> Result<Vec<u8>> {
     let (parent, name) = project_fs::external_target(path)?;
     project_fs::metadata(&parent, Path::new(&name))?;
     let file = project_fs::open_file(&parent, Path::new(&name), false, false)?;
+    if file.metadata()?.len() > maximum as u64 {
+        return Err(Error::limit(format!(
+            "the file size limit of {maximum} bytes"
+        )));
+    }
     let mut bytes = Vec::new();
     file.take((maximum + 1) as u64).read_to_end(&mut bytes)?;
     if bytes.len() > maximum {

@@ -1,0 +1,273 @@
+name: Native Production Release (Blueprint — Protected Main Only)
+
+# Reusable production release workflow for the native Rust + Blood distribution.
+# Triggered ONLY via workflow_call from a protected release caller after the
+# branch is merged to `main` and a maintainer approves the `release-production`
+# environment. It never triggers on pushes or PRs to `native/rust-blood`.
+on:
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "Signed annotated release tag on protected main (e.g. v2.1.0)"
+        required: true
+        type: string
+      candidate_sha:
+        description: "Exact 40-char commit SHA on protected main"
+        required: true
+        type: string
+      wsl2_qualification_url:
+        description: "Evidence URL or artifact reference for live WSL2 qualification"
+        required: true
+        type: string
+    secrets:
+      RELEASE_RULESETS_APP_ID:
+        required: true
+      RELEASE_RULESETS_APP_PRIVATE_KEY:
+        required: true
+
+concurrency:
+  group: native-release-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Verify tag identity and main ancestry
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.identity.outputs.tag }}
+      version: ${{ steps.identity.outputs.version }}
+      sha: ${{ steps.identity.outputs.sha }}
+      tag_object_sha: ${{ steps.identity.outputs.tag_object_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify signed annotated tag on protected main
+        id: identity
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          WSL2_EVIDENCE: ${{ inputs.wsl2_qualification_url }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$ ]]
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test -n "$WSL2_EVIDENCE"
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git fetch --no-tags origin "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          test "$(git cat-file -t "refs/tags/${RELEASE_TAG}")" = "tag"
+          tag_object_sha="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}")"
+          tag_commit="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
+          test "$tag_commit" = "$CANDIDATE_SHA"
+          git merge-base --is-ancestor "$tag_commit" refs/remotes/origin/main
+          git checkout --detach "$CANDIDATE_SHA"
+          test -z "$(git ls-files '*.py' '*.pyc' '*.pyo' '*.whl')"
+          version="${RELEASE_TAG#v}"
+          expected_version="$(sed -n 's/^pub const VERSION: &str = "\([^"]*\)";$/\1/p' rust/status/src/contract.rs)"
+          test "$version" = "$expected_version"
+          gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag_object_sha}" > tag-api.json
+          jq -e '.verification.verified == true' tag-api.json
+          test -f "docs/releases/${RELEASE_TAG}.md"
+          {
+            echo "tag=${RELEASE_TAG}"
+            echo "version=${version}"
+            echo "sha=${CANDIDATE_SHA}"
+            echo "tag_object_sha=${tag_object_sha}"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build repeatable native archive (${{ matrix.platform }})
+    needs: prepare
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+            archive: linux-x86_64.tar.gz
+            checksum: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+          - os: macos-15
+            platform: macos-arm64
+            archive: macos-arm64.tar.gz
+            checksum: d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028
+          - os: windows-2025
+            platform: windows-x86_64
+            archive: windows-x86_64.zip
+            checksum: 99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb
+    runs-on: ${{ matrix.os }}
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 3
+      RUSTUP_TOOLCHAIN: 1.101.0
+      COMIC_SOL_REQUIRE_SYMLINK_TESTS: 1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - name: Install pinned toolchain
+        env:
+          BLOOD_ARCHIVE: blood-0.0.26-${{ matrix.archive }}
+          BLOOD_SHA256: ${{ matrix.checksum }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy
+          curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' \
+            -o "$BLOOD_ARCHIVE" \
+            "https://github.com/anomalyco/blood/releases/download/v0.0.26/${BLOOD_ARCHIVE}"
+          echo "${BLOOD_SHA256}  ${BLOOD_ARCHIVE}" > blood.sha
+          if [[ "$RUNNER_OS" == macOS ]]; then shasum -a 256 -c blood.sha; else sha256sum -c blood.sha; fi
+          mkdir -p .blood-tools
+          (cd .blood-tools && cmake -E tar xf "../${BLOOD_ARCHIVE}")
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            blood_bin=$(find "$PWD/.blood-tools" -iname blood.exe -type f -print -quit)
+            test -n "$blood_bin"
+            cygpath -w "$(dirname "$blood_bin")" >> "$GITHUB_PATH"
+          else
+            blood_bin=$(find "$PWD/.blood-tools" -name blood -type f -print -quit)
+            test -x "$blood_bin"
+            dirname "$blood_bin" >> "$GITHUB_PATH"
+          fi
+      - name: Verify, build, and package repeatably
+        run: |
+          set -euo pipefail
+          (cd workflow && blood test --offline)
+          cd rust/status
+          cargo fmt --check
+          cargo clippy --release --locked --all-targets -- -D warnings
+          cargo test --release --locked --no-fail-fast
+          cargo build --release --locked --bin comic-sol
+          cargo run --release --locked --example package -- ../../release-out
+          cargo run --release --locked --example package -- ../../release-repeat
+          cmp ../../release-out/SHA256SUMS ../../release-repeat/SHA256SUMS
+          cargo run --release --locked --example installer_smoke -- ../../release-out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-platform-${{ matrix.platform }}
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            release-out/*.zip
+            release-out/*.sbom.json
+            release-out/*.metadata.json
+            release-out/install.sh
+            release-out/install.ps1
+
+  audit:
+    name: RustSec dependency audit
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          rustup toolchain install 1.101.0 --profile minimal
+          cargo +1.101.0 install cargo-audit --version 0.23.0 --locked
+          cd rust/status
+          cargo +1.101.0 fetch --locked
+          cargo +1.101.0 audit --deny yanked
+
+  sign-and-publish:
+    name: Sign checksums, attest provenance, and publish immutable release
+    needs: [prepare, build, audit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: release-production
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      CANDIDATE_SHA: ${{ needs.prepare.outputs.sha }}
+    steps:
+      - name: Enforce protected release-production environment approval
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/environments/release-production" > environment.json
+          jq -e '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers | length] | add > 0' environment.json
+          jq -e '[.protection_rules[]? | select(.type == "required_reviewers") | .prevent_self_review] | any' environment.json
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: release-platform-*
+          path: collected
+          merge-multiple: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v3.0.6
+      - name: Assemble unified SHA256SUMS and sign with Cosign keyless OIDC
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p bundle
+          # Verify installers are byte-identical across all platform builds.
+          cmp collected/release-platform-linux-x86_64/install.sh collected/release-platform-macos-arm64/install.sh
+          cmp collected/release-platform-linux-x86_64/install.sh collected/release-platform-windows-x86_64/install.sh
+          cmp collected/release-platform-linux-x86_64/install.ps1 collected/release-platform-macos-arm64/install.ps1
+          cmp collected/release-platform-linux-x86_64/install.ps1 collected/release-platform-windows-x86_64/install.ps1
+          cp collected/release-platform-linux-x86_64/install.sh bundle/install.sh
+          cp collected/release-platform-linux-x86_64/install.ps1 bundle/install.ps1
+          for plat in linux-x86_64 macos-arm64 windows-x86_64; do
+            cp "collected/release-platform-${plat}"/*.zip bundle/
+            cp "collected/release-platform-${plat}"/*.sbom.json bundle/
+            cp "collected/release-platform-${plat}"/*.metadata.json bundle/
+          done
+          (cd bundle && LC_ALL=C sha256sum $(ls -1 | sort) > ../SHA256SUMS)
+          mv SHA256SUMS bundle/SHA256SUMS
+          cosign sign-blob --yes \
+            --bundle bundle/SHA256SUMS.sigstore.json \
+            bundle/SHA256SUMS
+          cosign verify-blob \
+            --bundle bundle/SHA256SUMS.sigstore.json \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/.github/workflows/release-native.yml@refs/heads/main" \
+            bundle/SHA256SUMS
+      - name: Attest build provenance for all release assets
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: |
+            bundle/*.zip
+            bundle/*.sbom.json
+            bundle/*.metadata.json
+            bundle/install.sh
+            bundle/install.ps1
+            bundle/SHA256SUMS
+            bundle/SHA256SUMS.sigstore.json
+      - name: Create verified draft release and upload signed bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "$RELEASE_TAG" bundle/* \
+            --draft \
+            --prerelease \
+            --target "$CANDIDATE_SHA" \
+            --title "Comic Sol ${RELEASE_VERSION} (Native)" \
+            --notes-file "docs/releases/${RELEASE_TAG}.md"

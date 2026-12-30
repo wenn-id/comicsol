@@ -17,5 +17,7 @@
   ["sfx-repair", ["project_dir"], [["--panel", "text"], ["--text-id", "text"], ["--reason", "text"]]],
   ["quality-sample", ["project_dir"], [["--mode", "text"], ["--retained-attempt", "path"], ["--provider", "text"], ["--model", "text"], ["--reference", "repeat"], ["--reviewer-method", "text"], ["--limitation", "repeat"]]],
   ["normalize-panel", ["project_dir"], [["--panel", "text"], ["--source", "path"], ["--width", "int"], ["--height", "int"], ["--mode", "text"]]],
+  ["page-quality", ["project_dir"], [["--page", "int"], ["--context", ""], ["--publish", ""], ["--migrate", ""], ["--reviewer", "text"], ["--reviewed-at", "text"]]],
+  ["migrate-schema", ["project_dir"], []],
   ["font-coverage", [], [["--font", "repeat"]]]
 ]

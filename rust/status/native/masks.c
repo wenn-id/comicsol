@@ -26,6 +26,11 @@ int ImagingFill2(Imaging into, const void *ink, Imaging mask,
 
 int cs_draw_balloon(unsigned char *pixels, int width, int height,
                     int *polygon, int count, const int *ellipse) {
+    if (!pixels || !polygon || !ellipse || width <= 0 || height <= 0 || count < 0
+        || (size_t)width > 32768u || (size_t)height > 32768u
+        || (size_t)width * (size_t)height > (size_t)1600u * 2400u * 16u) {
+        return 0;
+    }
     UINT8 **rows = malloc((size_t)height * sizeof *rows);
     if (!rows) {
         return 0;

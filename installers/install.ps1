@@ -8,7 +8,7 @@ param(
     [Parameter(Mandatory=$false)][string]$SHA256,
     [Parameter(Mandatory=$false)][string]$Checksums,
     [Parameter(Mandatory=$false)][string]$Signature,
-    [string]$InstallRoot = "$HOME\AppData\Local\ComicSol",
+    [string]$InstallRoot = $(if ($env:COMIC_SOL_INSTALL_ROOT) { $env:COMIC_SOL_INSTALL_ROOT } else { "$HOME\AppData\Local\ComicSol" }),
     [switch]$Uninstall
 )
 $ErrorActionPreference = "Stop"
@@ -18,6 +18,29 @@ $InstallMarkerMagic = "comic-sol-install-v1"
 $CosignCommand = if ($env:COMIC_SOL_COSIGN) { $env:COMIC_SOL_COSIGN } else { "cosign" }
 $CosignOidcIssuer = "https://token.actions.githubusercontent.com"
 $CosignIdentity = "https://github.com/wenn-id/comicsol/.github/workflows/release.yml@refs/heads/main"
+function Write-Utf8NoBom {
+    param([string]$Path, [string]$Content)
+    [System.IO.File]::WriteAllText($Path, $Content, [System.Text.UTF8Encoding]::new($false))
+}
+function Assert-NoReparsePointAncestors {
+    param([string]$Path)
+    $providerPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    $current = [System.IO.Path]::GetFullPath($providerPath)
+    while ($current) {
+        if (Test-Path -LiteralPath $current) {
+            $item = Get-Item -Force -LiteralPath $current
+            if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "install root must not contain symlinks or reparse points"
+            }
+            if (-not $item.PSIsContainer) {
+                throw "install root is not a directory"
+            }
+        }
+        $parent = [System.IO.Path]::GetDirectoryName($current)
+        if (-not $parent -or $parent -eq $current) { break }
+        $current = $parent
+    }
+}
 function Encode-MarkerRoot {
     param([string]$Path)
     $normalized = $Path.Replace('\', '/')
@@ -31,7 +54,7 @@ function Invoke-BoundedHttpsDownload {
         throw "download URL must be absolute HTTPS"
     }
     Add-Type -AssemblyName System.Net.Http
-    [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+    [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
     $handler = [System.Net.Http.HttpClientHandler]::new()
     $handler.AllowAutoRedirect = $false
     $client = [System.Net.Http.HttpClient]::new($handler)
@@ -205,6 +228,7 @@ if ($Uninstall) {
 if (-not (Get-Command $CosignCommand -ErrorAction SilentlyContinue)) {
     throw "cosign is required for signature verification; install it separately and retry"
 }
+Assert-NoReparsePointAncestors -Path $InstallRoot
 New-Item -ItemType Directory -Force -Path $InstallRoot | Out-Null
 $InstallRoot = Resolve-CanonicalInstallRoot -Path $InstallRoot
 Acquire-InstallMutex
@@ -247,7 +271,7 @@ function Restore-Install {
     Remove-Item -LiteralPath (Join-Path $InstallRoot "active-version.new") -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath (Join-Path $InstallRoot ".comic-sol-install.new") -Force -ErrorAction SilentlyContinue
     $Pointer = Join-Path $InstallRoot "active-version"
-    if ($HadPointer) { Set-Content -NoNewline -LiteralPath $Pointer -Value "$PreviousVersion`n" -Encoding utf8 }
+    if ($HadPointer) { Write-Utf8NoBom -Path $Pointer -Content "$PreviousVersion`n" }
     elseif (Test-Path -LiteralPath $Pointer) { Remove-Item -LiteralPath $Pointer -Force }
 }
 
@@ -354,10 +378,11 @@ try {
     if (Test-Path -LiteralPath $StableRuntime) { [System.IO.Directory]::Move($StableRuntime, $StableBackup) }
     Move-Item -LiteralPath (Join-Path $InstallRoot "bin.new") -Destination $StableRuntime
     $StablePublished = $true
-    Set-Content -NoNewline -LiteralPath (Join-Path $InstallRoot "active-version.new") -Value "$Version`n" -Encoding utf8
+    Write-Utf8NoBom -Path (Join-Path $InstallRoot "active-version.new") -Content "$Version`n"
     Move-Item -Force -LiteralPath (Join-Path $InstallRoot "active-version.new") -Destination $Pointer
     $MarkerNew = Join-Path $InstallRoot ".comic-sol-install.new"
-    Set-Content -LiteralPath $MarkerNew -Value @($InstallMarkerMagic, $Version, (Encode-MarkerRoot -Path $InstallRoot)) -Encoding utf8
+    $MarkerBody = (@($InstallMarkerMagic, $Version, (Encode-MarkerRoot -Path $InstallRoot)) -join "`n") + "`n"
+    Write-Utf8NoBom -Path $MarkerNew -Content $MarkerBody
     Move-Item -Force -LiteralPath $MarkerNew -Destination (Join-Path $InstallRoot $InstallMarkerName)
     $Committed = $true
     foreach ($Path in @($StableBackup, $TargetBackup)) {

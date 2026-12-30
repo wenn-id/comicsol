@@ -71,28 +71,152 @@ pub(super) fn next_action(phase: &str, jobs: &[Value]) -> &'static str {
 pub fn inspect_project(path: &Path) -> Result<Value> {
     let root = project_fs::project_root(path)?;
     let project = manifest::read_project(&root, true)?;
-    let unprepared = |project: &Value| {
-        json!({
-            "batches": [], "jobs": [], "next_action": "prepare", "phase": null,
-            "prepared": false, "project_stage": project["status"], "scope_state": "unprepared",
-        })
-    };
     if project["schema_version"] == crate::error::contract::LEGACY_PROJECT_SCHEMA_VERSION
         || empty_binding(&project["handoff"])
     {
-        return Ok(unprepared(&project));
+        return Ok(unprepared_view(&project));
     }
     if !project["handoff"].is_object() {
         return Err(handoff_error(
             "project.json.handoff: required object is missing",
         ));
     }
-    let _lock = ProjectLock::acquire(&root, Duration::from_secs(10))?;
-    let project = manifest::read_project(&root, true)?;
-    Ok(snapshot(&root, &project)?.map_or_else(
-        || unprepared(&project),
+    let lock = ProjectLock::acquire(&root, Duration::from_secs(10))?;
+    crate::recovery::recover(&root, &lock)?;
+    inspect_locked(&root)
+}
+
+fn unprepared_view(project: &Value) -> Value {
+    json!({
+        "batches": [], "jobs": [], "next_action": "prepare", "phase": null,
+        "prepared": false, "project_stage": project["status"], "scope_state": "unprepared",
+    })
+}
+
+pub(crate) fn inspect_locked(root: &File) -> Result<Value> {
+    let project = manifest::read_project(root, true)?;
+    if project["schema_version"] == crate::error::contract::LEGACY_PROJECT_SCHEMA_VERSION
+        || empty_binding(&project["handoff"])
+    {
+        return Ok(unprepared_view(&project));
+    }
+    if !project["handoff"].is_object() {
+        return Err(handoff_error(
+            "project.json.handoff: required object is missing",
+        ));
+    }
+    Ok(snapshot(root, &project)?.map_or_else(
+        || unprepared_view(&project),
         |snapshot| snapshot.inspect(&project["status"]),
     ))
+}
+
+pub(crate) fn agent_bindings_locked(root: &File) -> Result<Option<Value>> {
+    let project = manifest::read_project(root, true)?;
+    let Some(snap) = snapshot(root, &project)? else {
+        return Ok(None);
+    };
+    let mut jobs = serde_json::Map::new();
+    for descriptor in items(&snap.handoff["jobs"]) {
+        if let (Some(id), Some(sha)) =
+            (descriptor["job_id"].as_str(), descriptor["sha256"].as_str())
+        {
+            jobs.insert(id.to_owned(), sha.into());
+        }
+    }
+    Ok(Some(json!({
+        "locked_scope_sha256": snap.handoff["locked_scope_sha256"],
+        "jobs": jobs,
+    })))
+}
+
+pub(crate) fn accepted_raster_locked(root: &File, job_id: &str) -> Result<(Vec<u8>, String)> {
+    let project = manifest::read_project(root, true)?;
+    let snap =
+        snapshot(root, &project)?.ok_or_else(|| Error::invalid("accepted raster unavailable"))?;
+    let state = snap
+        .effective
+        .iter()
+        .find(|item| item["job_id"] == job_id)
+        .filter(|item| item["status"] == "completed" && item["subject_kind"] == "panel")
+        .ok_or_else(|| Error::invalid("accepted raster unavailable"))?;
+    let id = state["job_id"].as_str().expect("job id");
+    let job = snap
+        .jobs
+        .get(id)
+        .ok_or_else(|| Error::invalid("accepted raster job binding is invalid"))?;
+    let subject_id = job["subject_id"]
+        .as_str()
+        .ok_or_else(|| Error::invalid("accepted raster job binding is invalid"))?;
+    let accepted: Vec<_> = snap
+        .receipts
+        .get(id)
+        .into_iter()
+        .flatten()
+        .filter(|(_, r)| r["outcome"] == "success" && r["category"] == "accepted")
+        .collect();
+    if accepted.len() != 1 {
+        return Err(Error::invalid("accepted raster unavailable"));
+    }
+    let expected_sha = accepted[0].1["raster_sha256"]
+        .as_str()
+        .ok_or_else(|| Error::invalid("accepted raster digest binding is invalid"))?;
+    let canonical_path = format!("panels/raw/{subject_id}.png");
+    let payload = read(root, &canonical_path, MAX_READ).map_err(read_failure)?;
+    if bytes_hash(&payload) != expected_sha {
+        return Err(Error::invalid("accepted raster digest mismatch"));
+    }
+    let _ = input_raster::sanitize(&payload, job)?;
+    Ok((payload, expected_sha.to_owned()))
+}
+
+pub(crate) fn committed_promotion_locked(
+    root: &File,
+    job_id: &str,
+    expected_checksum: &str,
+) -> Result<Option<Value>> {
+    for ordinal in 1..=3u64 {
+        let attempt_id = contract::attempt_id(job_id, ordinal);
+        let rel = format!("generation/receipts/{attempt_id}.json");
+        let Ok(Some(receipt)) = read_value(root, &rel) else {
+            continue;
+        };
+        if !super::valid_receipt(&receipt) {
+            continue;
+        }
+        if receipt["outcome"] != "success"
+            || receipt["job_id"] != job_id
+            || receipt["raster_sha256"] != expected_checksum
+        {
+            continue;
+        }
+        let Some(retained_path) = receipt["raster_path"].as_str() else {
+            continue;
+        };
+        let Ok(retained) = read(root, retained_path, MAX_READ) else {
+            continue;
+        };
+        if bytes_hash(&retained) != expected_checksum {
+            continue;
+        }
+        let mut promoted = false;
+        if let Ok(job) = document(root, &format!("generation/jobs/{job_id}.json"))
+            && job["subject_kind"] == "panel"
+            && let Some(subject_id) = job["subject_id"].as_str()
+            && let Ok(raw) = read(root, &format!("panels/raw/{subject_id}.png"), MAX_READ)
+            && bytes_hash(&raw) == expected_checksum
+        {
+            promoted = true;
+        }
+        return Ok(Some(json!({
+            "attempt_id": attempt_id,
+            "receipt_path": rel,
+            "raster_path": retained_path,
+            "raster_sha256": expected_checksum,
+            "promoted": promoted,
+        })));
+    }
+    Ok(None)
 }
 
 fn empty_binding(binding: &Value) -> bool {
@@ -376,14 +500,74 @@ fn reconcile_error((_, field, detail): (&str, &str, String)) -> Error {
     handoff_error(&detail)
 }
 
+pub(crate) struct SubmitInput<'a> {
+    pub job_id: &'a str,
+    pub attempt: u64,
+    pub success: bool,
+    pub category: Option<&'a str>,
+    pub executor_id: Option<&'a str>,
+    pub executor_kind: Option<&'a str>,
+    pub provider: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub used_dimensions: bool,
+    pub used_localized_edit: bool,
+    pub used_reference_images: bool,
+    pub approve_reference: bool,
+    pub raster_bytes: Option<&'a [u8]>,
+}
+
 pub fn submit_result(args: &Arguments) -> Result<Value> {
     let path = args.paths("project_dir");
     let locked = LockedProject::open(path, false)?;
+    let success = args.command == "handoff.accept-result";
+    let attempt = args
+        .text("attempt")
+        .and_then(|text| text.replace('_', "").parse::<u64>().ok())
+        .filter(|&ordinal| ordinal > 0)
+        .ok_or_else(|| result_error("attempt: must be a positive integer"))?;
+    let loaded = if success {
+        let source = init::expand(args.paths("raster_path"));
+        let bytes =
+            init::read_file(&source, MAX_READ as usize).map_err(|error| match error.code() {
+                "CS-SEC-002" => error,
+                "CS-SEC-001" => {
+                    Error::boundary("security-error: result raster path must not contain symlinks")
+                }
+                _ => result_error("result raster: cannot be read safely"),
+            })?;
+        Some(bytes)
+    } else {
+        None
+    };
+    submit_result_locked(
+        &locked,
+        SubmitInput {
+            job_id: args.text("job_id").unwrap_or_default(),
+            attempt,
+            success,
+            category: args.text("category"),
+            executor_id: args.text("executor_id"),
+            executor_kind: args.text("executor_kind"),
+            provider: args.text("provider"),
+            model: args.text("model"),
+            used_dimensions: args.has("used_dimensions"),
+            used_localized_edit: args.has("used_localized_edit"),
+            used_reference_images: args.has("used_reference_images"),
+            approve_reference: args.has("approve_reference"),
+            raster_bytes: loaded.as_deref(),
+        },
+    )
+}
+
+pub(crate) fn submit_result_locked(
+    locked: &LockedProject,
+    input: SubmitInput<'_>,
+) -> Result<Value> {
     let root = locked.root();
     let project = manifest::read_project(root, true)?;
     let mut snapshot =
         snapshot(root, &project)?.ok_or_else(|| result_error("handoff is not prepared"))?;
-    let id = args.text("job_id").unwrap_or_default();
+    let id = input.job_id;
     let job = snapshot
         .jobs
         .get(id)
@@ -396,14 +580,14 @@ pub fn submit_result(args: &Arguments) -> Result<Value> {
         .iter()
         .find(|job| job["job_id"] == id)
         .expect("effective job");
-    let success = args.command == "handoff.accept-result";
+    let success = input.success;
     let is_reference = job["subject_kind"] == "reference";
     let target = job["target_path"].as_str().expect("validated target path");
     let mut raster_sha = None;
     let mut raster = None;
     let mut activated = None;
     if success {
-        if is_reference != args.has("approve_reference") {
+        if is_reference != input.approve_reference {
             let detail = if is_reference {
                 "reference result requires --approve-reference"
             } else {
@@ -411,40 +595,33 @@ pub fn submit_result(args: &Arguments) -> Result<Value> {
             };
             return Err(result_error(detail));
         }
-        let source = init::expand(args.paths("raster_path"));
-        let bytes =
-            init::read_file(&source, MAX_READ as usize).map_err(|error| match error.code() {
-                "CS-SEC-002" => error,
-                "CS-SEC-001" => {
-                    Error::boundary("security-error: result raster path must not contain symlinks")
-                }
-                _ => result_error("result raster: cannot be read safely"),
-            })?;
-        let sanitized = input_raster::sanitize(&bytes, job)?;
+        let bytes = input
+            .raster_bytes
+            .ok_or_else(|| result_error("result raster: cannot be read safely"))?;
+        let sanitized = input_raster::sanitize(bytes, job)?;
         raster_sha = Some(bytes_hash(&sanitized));
         raster = Some(sanitized);
     }
-    let attempt = args
-        .text("attempt")
-        .and_then(|text| text.replace('_', "").parse::<u64>().ok())
-        .filter(|&ordinal| ordinal > 0)
-        .ok_or_else(|| result_error("attempt: must be a positive integer"))?;
+    let attempt = input.attempt;
+    if attempt == 0 {
+        return Err(result_error("attempt: must be a positive integer"));
+    }
     let identifier = contract::attempt_id(id, attempt);
     let relative = format!("generation/receipts/{identifier}.json");
     let category = if success {
         "accepted"
     } else {
-        args.text("category").unwrap_or_default()
+        input.category.unwrap_or_default()
     };
     let receipt = json!({
         "schema_version": "1.0", "attempt_id": identifier, "job_id": id, "job_sha256": contract::digest(job),
         "category": category, "outcome": if success { "success" } else { "failure" },
         "raster_path": success.then_some(target), "raster_sha256": raster_sha,
-        "executor_id": args.text("executor_id"), "executor_kind": args.text("executor_kind"),
-        "model": args.text("model"), "provider": args.text("provider"),
+        "executor_id": input.executor_id, "executor_kind": input.executor_kind,
+        "model": input.model, "provider": input.provider,
         "capabilities_used": {
-            "dimensions": args.has("used_dimensions"), "localized_edit": args.has("used_localized_edit"),
-            "reference_images": args.has("used_reference_images"),
+            "dimensions": input.used_dimensions, "localized_edit": input.used_localized_edit,
+            "reference_images": input.used_reference_images,
         },
     });
     let mut issues = Vec::new();
@@ -586,7 +763,7 @@ pub fn submit_result(args: &Arguments) -> Result<Value> {
         resume::event(event, details),
     ));
     publish(
-        &locked,
+        locked,
         if success {
             "handoff-accept-result"
         } else {

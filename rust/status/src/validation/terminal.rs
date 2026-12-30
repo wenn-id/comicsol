@@ -447,13 +447,28 @@ pub(super) fn check_binding(
     Ok(())
 }
 
-pub(super) fn sha256(mut file: File) -> io::Result<String> {
+pub(crate) fn sha256(mut file: File) -> io::Result<String> {
+    const MAX_HASH_BYTES: u64 = 1024 * 1024 * 1024;
+    if file.metadata()?.len() > MAX_HASH_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "file exceeds maximum hashable size",
+        ));
+    }
     let mut digest = Sha256::new();
     let mut bytes = [0; 16 * 1024];
+    let mut total = 0u64;
     loop {
         let count = file.read(&mut bytes)?;
         if count == 0 {
             break;
+        }
+        total += count as u64;
+        if total > MAX_HASH_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "file exceeds maximum hashable size",
+            ));
         }
         digest.update(&bytes[..count]);
     }

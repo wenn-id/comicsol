@@ -4,8 +4,11 @@ mod prepare;
 mod receipts;
 mod snapshot;
 pub(super) use contract::manifest as check_manifest;
-pub(crate) use prepare::prepare_project;
-pub(crate) use snapshot::{inspect_project, submit_result};
+pub(crate) use prepare::{prepare_locked, prepare_project};
+pub(crate) use snapshot::{
+    SubmitInput, accepted_raster_locked, agent_bindings_locked, committed_promotion_locked,
+    inspect_locked, inspect_project, submit_result, submit_result_locked,
+};
 
 pub(crate) fn account_panel_attempt(
     root: &File,

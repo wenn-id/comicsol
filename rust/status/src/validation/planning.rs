@@ -331,7 +331,7 @@ pub(super) fn timestamp(value: &Value, field: &str, report: &mut Report) {
     );
 }
 
-pub(super) fn valid_timestamp(value: &Value) -> bool {
+pub(crate) fn valid_timestamp(value: &Value) -> bool {
     value.as_str().is_some_and(|text| {
         let [
             a,

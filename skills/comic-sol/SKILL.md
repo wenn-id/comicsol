@@ -52,9 +52,10 @@ pilot into a 4+ hour run. Apply it to every new production by default.
 
 ### Never read engine source
 
-Do not read, grep, or open any file under `scripts/`, `comic_sol_product/`, or
-`tests/`. Use the documented `comic-sol` commands, including the `skill` and
-`handoff` subcommands, or the corresponding MCP tools.
+Do not read, grep, or open any file under `rust/`, `workflow/`, `installers/`,
+`scripts/`, `comic_sol_product/`, or `tests/`. Use the documented `comic-sol`
+commands, including the `skill` and `handoff` subcommands, or the corresponding
+MCP tools.
 Reading source wastes context and risks editing the engine you should not touch.
 
 If doctor reports a native runtime, codec, or font problem, stop and report the exact required
@@ -206,6 +207,10 @@ comic-sol skill letter PROJECT_DIR [--font PATH]
 comic-sol skill sfx-repair PROJECT_DIR --panel PANEL_ID --text-id TEXT_ID --reason "$REASON_TEXT"
 comic-sol skill compose PROJECT_DIR --all
 comic-sol skill compose PROJECT_DIR --page N
+comic-sol skill page-quality PROJECT_DIR --context --page N
+comic-sol skill page-quality PROJECT_DIR --publish --page N --reviewer REVIEWER
+comic-sol skill page-quality PROJECT_DIR --migrate --page N
+comic-sol skill migrate-schema PROJECT_DIR
 comic-sol skill export PROJECT_DIR [--output PATH]
 comic-sol skill render-report PROJECT_DIR [--output PATH]
 ```

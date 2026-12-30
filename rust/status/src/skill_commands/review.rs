@@ -135,7 +135,22 @@ fn warning(item: &Value) -> bool {
     item["result"] == "warning" || item["severity"] == "warning"
 }
 
-fn build_check(
+pub(crate) fn context_locked(root: &std::fs::File, id: &str) -> Result<Value> {
+    let pack = document(root, PACK)?;
+    let bible = document(root, "plan/character-bible.json")?;
+    let plan = document(root, REFERENCE_PLAN)?;
+    let board = document(root, BOARD)?;
+    let (issues, valid) = pack_issues(root, &pack, &bible, false);
+    if !valid {
+        return Err(Error::invalid(format!(
+            "identity pack does not match the character bible: {}",
+            issues.into_iter().next().unwrap_or_default()
+        )));
+    }
+    context(&pack, &bible, &plan, &board, id)
+}
+
+pub(crate) fn build_check(
     context: &Value,
     assessments: &Value,
     method: &str,

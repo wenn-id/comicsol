@@ -467,7 +467,7 @@ fn current_bindings(
     Some((current, panels, lettering))
 }
 
-fn tail_evidence(
+pub(crate) fn tail_evidence(
     checks: &[Value],
     panels: &[Value],
     lettering: &BTreeMap<String, Value>,
@@ -551,7 +551,7 @@ fn tail_evidence(
     Ok(())
 }
 
-fn equal(left: &Value, right: &Value) -> bool {
+pub(crate) fn equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Number(a), Value::Number(b)) if a.is_f64() || b.is_f64() => {
             a.as_f64() == b.as_f64()

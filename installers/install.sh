@@ -124,19 +124,29 @@ secure_root_handoff() {
       }
     }
     $root = "$ENV{HOME}/.local/share/comic-sol" unless defined $root && length $root;
-    my $absolute = File::Spec->canonpath(File::Spec->rel2abs($root, $caller));
+    my $absolute = File::Spec->rel2abs($root, $caller);
+    my @raw_parts = split m{/}, $absolute;
+    my @parts;
+    for my $segment (@raw_parts) {
+      next if $segment eq "" || $segment eq ".";
+      if ($segment eq "..") {
+        pop @parts;
+      } else {
+        push @parts, $segment;
+      }
+    }
+    $absolute = "/" . join("/", @parts);
     if ($^O eq "darwin") {
       for my $system_alias ("/var", "/tmp") {
         my $physical_alias = Cwd::abs_path($system_alias);
         $absolute =~ s/^\Q$system_alias\E(?=\/|$)/$physical_alias/
           if defined $physical_alias;
       }
+      @parts = grep { length $_ } split m{/}, $absolute;
     }
-    my @parts = split m{/}, $absolute;
     sysopen(my $dir, "/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
       or die "refusing install root: cannot open filesystem root: $!\n";
     chdir($dir) or die "refusing install root: cannot enter filesystem root: $!\n";
-    shift @parts;
     my $parent;
     for (my $i = 0; $i < @parts; $i++) {
       my $part = $parts[$i];
@@ -147,7 +157,7 @@ secure_root_handoff() {
           mkdir($part, 0777) or die "refusing install root: cannot create directory: $!\n";
           sysopen($next, $part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
             or die "refusing install root: cannot securely enter directory: $!\n";
-        } elsif ($uninstall && $! == Errno::ENOENT && $i == $#parts) {
+        } elsif ($uninstall && $! == Errno::ENOENT) {
           print "Comic Sol runtime is already removed. User projects were preserved.\n";
           exit 0;
         } else {
@@ -166,6 +176,62 @@ secure_root_handoff() {
       or die "cannot relaunch installer: $!\n";
   ' "$script_path" "$@"
 }
+
+validate_args_early() {
+  _v_archive=""
+  _v_sha256=""
+  _v_checksums=""
+  _v_signature=""
+  _v_url=""
+  _v_release=""
+  _v_uninstall=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --archive|--sha256|--checksums|--signature|--url|--install-root|--release)
+        [ "$#" -ge 2 ] || { echo "Missing value for $1" >&2; exit 2; }
+        case "$1" in
+          --archive) _v_archive=$2 ;;
+          --sha256) _v_sha256=$2 ;;
+          --checksums) _v_checksums=$2 ;;
+          --signature) _v_signature=$2 ;;
+          --url) _v_url=$2 ;;
+          --release) _v_release=$2 ;;
+        esac
+        shift 2
+        ;;
+      --uninstall) _v_uninstall=1; shift ;;
+      *) echo "Unknown argument: $1" >&2; exit 2 ;;
+    esac
+  done
+  if [ "$_v_uninstall" -eq 1 ]; then
+    if [ -n "$_v_release$_v_archive$_v_sha256$_v_checksums$_v_signature$_v_url" ]; then
+      echo "--uninstall cannot be combined with install arguments" >&2
+      exit 2
+    fi
+  elif [ -n "$_v_release" ]; then
+    case "$_v_release" in
+      ''|*[!0-9vabrc.]*)
+        echo "--release must be an exact vX.Y.Z, vX.Y.ZaN, vX.Y.ZbN, or vX.Y.ZrcN tag" >&2
+        exit 2
+        ;;
+    esac
+    if ! printf '%s\n' "$_v_release" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(([ab]|rc)[0-9]+)?$'; then
+      echo "--release must be an exact vX.Y.Z, vX.Y.ZaN, vX.Y.ZbN, or vX.Y.ZrcN tag" >&2
+      exit 2
+    fi
+    if [ -n "$_v_archive$_v_sha256$_v_checksums$_v_signature$_v_url" ]; then
+      echo "--release cannot be combined with manual archive arguments" >&2
+      exit 2
+    fi
+  elif [ -z "$_v_sha256" ] || [ -z "$_v_checksums" ] || [ -z "$_v_signature" ]; then
+    echo "--sha256, --checksums, and --signature are required in manual mode" >&2
+    exit 2
+  fi
+}
+
+if [ "${1:-}" != "--secure-handoff" ]; then
+  validate_args_early "$@"
+fi
 
 secure_root_handoff "$@"
 if [ "$SECURE_HANDOFF" -eq 1 ]; then
@@ -387,6 +453,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
   done
   install_root_name=$(basename -- "$INSTALL_ROOT_DISPLAY")
   cd ..
+  INSTALL_LOCK_DIR=".comic-sol-install.lock"
   if [ "$SECURE_HANDOFF" -eq 1 ]; then
     if perl -MFcntl -e '
       my ($root_fd, $name) = @ARGV;
@@ -409,7 +476,6 @@ if [ "$UNINSTALL" -eq 1 ]; then
   else
     rmdir -- "$install_root_name" 2>/dev/null || true
   fi
-  INSTALL_LOCK_DIR=".comic-sol-install.lock"
   release_install_lock
   echo "Comic Sol runtime removed. User projects were preserved."
   exit 0
@@ -447,7 +513,7 @@ rollback() {
     rm -rf -- "$TARGET"
   fi
   rm -rf -- "$TARGET.new" "$INSTALL_ROOT/bin.new"
-  rm -f -- "$INSTALL_ROOT/.comic-sol-install.new"
+  rm -f -- "$INSTALL_ROOT/.comic-sol-install.new" "$INSTALL_ROOT/active-version.new"
   if [ "$PREVIOUS_POINTER" -eq 1 ]; then
     printf '%s\n' "$PREVIOUS_VERSION" > "$INSTALL_ROOT/active-version"
   else
@@ -456,6 +522,14 @@ rollback() {
 }
 trap 'cleanup_install' EXIT
 trap 'abort_install' INT TERM
+
+if [ -r /proc/version ] && grep -qi microsoft /proc/version 2>/dev/null; then
+  case "$INSTALL_ROOT_DISPLAY" in
+    /mnt/[a-zA-Z]|/mnt/[a-zA-Z]/*)
+      echo "Warning: installing on a Windows-mounted WSL2 path ($INSTALL_ROOT_DISPLAY) degrades POSIX permissions and locking; prefer \$HOME/.local/share/comic-sol." >&2
+      ;;
+  esac
+fi
 
 if ! command -v "$COSIGN_BIN" >/dev/null 2>&1; then
   echo "cosign is required for signature verification; install it separately and retry" >&2
@@ -557,7 +631,12 @@ validate_zip() {
       *\\*|[A-Za-z]:/*) echo "unsafe archive member: $member" >&2; exit 1 ;;
     esac
   done < "$listing"
-  if ! unzip -Z -l "$archive" | awk 'NR > 3 && $1 ~ /^l/ { found = 1 } END { exit found }'; then
+  long_listing="$TMP/archive-long"
+  if ! unzip -Z -l "$archive" > "$long_listing"; then
+    echo "archive member validation failed" >&2
+    exit 1
+  fi
+  if ! awk 'NR > 2 && $1 ~ /^l/ { found = 1 } END { exit found }' "$long_listing"; then
     echo "unsafe archive member: symbolic links are not allowed" >&2
     exit 1
   fi

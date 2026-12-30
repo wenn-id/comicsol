@@ -105,9 +105,9 @@ pub(super) fn run_with_fonts(
             format!("panels/clean/{id}.png")
         };
         let source = read(root, &clean_path, MAX_RASTER)
-            .map_err(|_| Error::invalid(format!("panel {id} is not a readable image")))?;
+            .map_err(|_| Error::image(format!("panel is not a readable image: {id}")))?;
         let (mut canvas, size) = raster::lettering_source(&source)
-            .ok_or_else(|| Error::invalid(format!("panel {id} is not a readable image")))?;
+            .ok_or_else(|| Error::image(format!("panel is not a readable image: {id}")))?;
         if canvas.dimensions() != size {
             canvas = raster::fit(&canvas, size.0, size.1);
         }

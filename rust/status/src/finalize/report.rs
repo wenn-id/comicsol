@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::sync::LazyLock;
 
 use regex::bytes::Regex;
@@ -506,17 +507,74 @@ fn integrity(root: &File, project: &Value, records: &[Value]) -> Result<String> 
         || format!("exports/{}.pdf", field(project, "project_id", "")),
         str::to_owned,
     );
-    let readable = read(root, &pdf, MAX_RASTER).ok().is_some_and(|bytes| {
-        bytes.starts_with(b"%PDF-")
-            && bytes.trim_ascii_end().ends_with(b"%%EOF")
-            && PDF_PAGES.find_iter(&bytes).count() == pages.len()
-    });
+    let readable = pdf_is_readable(root, &pdf, pages.len(), &PDF_PAGES);
     lines.push(format!(
         "- `{pdf}` — PDF readable: {}; pages: {}",
         yes(readable),
         pages.len()
     ));
     Ok(lines.join("\n"))
+}
+
+fn pdf_is_readable(root: &File, path: &str, expected_pages: usize, marker: &Regex) -> bool {
+    const MAX_PDF_SCAN: u64 = 1024 * 1024 * 1024;
+    let Ok(Some((parent, name))) = crate::validation::artifact(root, path) else {
+        return false;
+    };
+    let Ok(mut file) = crate::project_fs::open_file(&parent, &name, false, false) else {
+        return false;
+    };
+    let Ok(len) = file.metadata().map(|meta| meta.len()) else {
+        return false;
+    };
+    if !(10..=MAX_PDF_SCAN).contains(&len) {
+        return false;
+    }
+    let mut header = [0u8; 5];
+    if file.read_exact(&mut header).is_err() || &header != b"%PDF-" {
+        return false;
+    }
+    let tail_len = len.min(64) as usize;
+    if file.seek(SeekFrom::Start(len - tail_len as u64)).is_err() {
+        return false;
+    }
+    let mut tail = vec![0u8; tail_len];
+    if file.read_exact(&mut tail).is_err() || !tail.trim_ascii_end().ends_with(b"%%EOF") {
+        return false;
+    }
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        return false;
+    }
+    // Stream 256 KiB chunks with 32-byte overlap so large PDFs (>128 MiB) verify in O(1) RAM.
+    let mut count = 0usize;
+    let mut carry = Vec::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let Ok(n) = file.read(&mut buf) else {
+            return false;
+        };
+        if n == 0 {
+            break;
+        }
+        let prefix = carry.len();
+        carry.extend_from_slice(&buf[..n]);
+        let search_limit = if n < buf.len() {
+            carry.len()
+        } else {
+            carry.len().saturating_sub(32)
+        };
+        for m in marker.find_iter(&carry) {
+            if m.start() < search_limit && (prefix == 0 || m.start() >= prefix.saturating_sub(32)) {
+                count += 1;
+            }
+        }
+        if search_limit < carry.len() {
+            carry = carry.split_off(search_limit);
+        } else {
+            carry.clear();
+        }
+    }
+    count == expected_pages
 }
 
 fn resume(root: &File) -> String {

@@ -10,11 +10,13 @@ mod human;
 mod init;
 mod manifest;
 mod mcp;
+mod page_quality;
 mod project_fs;
 mod recovery;
 mod resume;
 mod skill;
 mod skill_commands;
+mod studio;
 mod validation;
 
 use std::env;
@@ -48,6 +50,12 @@ pub fn run_cli() -> ExitCode {
             Err(error) => failure(error, command, as_json, None),
         };
     }
+    if command == "studio" {
+        return match studio::serve(args.paths("root")) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failure(error, command, as_json, None),
+        };
+    }
     let mut last_stage = "lifecycle";
     let mut progress = |state: &str, stage: &'static str, completed, remaining| {
         last_stage = stage;
@@ -68,7 +76,9 @@ pub fn run_cli() -> ExitCode {
         "bind-plan" => bind::run(args.paths("project_dir")),
         "init" => init::run(&args),
         "doctor" => Ok(doctor::run(&args)),
-        "dogfood.report" | "dogfood.preview" | "dogfood.validate" => dogfood::run(&args),
+        "dogfood.report" | "dogfood.preview" | "dogfood.validate" | "dogfood.summary" => {
+            dogfood::run(&args)
+        }
         "handoff.inspect" => {
             let target = args.paths("target");
             if is_handoff_archive(target) {
@@ -232,3 +242,4 @@ fn validate(path: &Path, name: &str) -> Result<Value> {
     validation::inspect(path, stage)
 }
 pub use mcp::StudioEngine;
+pub use studio::StudioGateway;

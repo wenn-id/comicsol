@@ -1,3 +1,5 @@
+mod summary;
+
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Read;
@@ -74,6 +76,17 @@ static ALIAS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$").expect("bounded alias"));
 
 pub fn run(args: &Arguments) -> Result<Value> {
+    if args.command == "dogfood.summary" {
+        let reports: Vec<_> = args
+            .values("report")
+            .map(std::path::PathBuf::from)
+            .collect();
+        return summary::write_summary(
+            &reports,
+            args.paths("json_output"),
+            args.paths("markdown_output"),
+        );
+    }
     if args.command == "dogfood.validate" {
         let path = init::expand(args.paths("report_path"));
         let read = || {

@@ -1,14 +1,21 @@
-# Comic Sol • Rust and Blood
+# Comic Sol • Native Rust + Blood
 
-Experimental native source distribution based on [62fbec6](https://github.com/wenn-id/comicsol/commit/62fbec6d242e6aca2f2fab8a74450ad79a38e8c0). Build and run the local comic engine without Python. This branch is a standalone distribution. Keep it separate from the upstream release branch.
+Native, Python-free distribution of Comic Sol on `native/rust-blood` (built from
+the upstream [`main` `62fbec6`](https://github.com/wenn-id/comicsol/commit/62fbec6d242e6aca2f2fab8a74450ad79a38e8c0)
+compatibility baseline).
 
-## Build on Linux
+## Quick start (build from source)
 
-Use Rust 1.101 with Cargo, [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), Clang 16+, a C/C++ toolchain, Make, CMake 3.22+ and zlib development headers. FriBiDi enables complex text shaping. Cargo and CMake fetch pinned sources on first build. For pre-fetched codec archives see [native dependencies](rust/status/README.md).
+Requires Rust `1.101.0` with Cargo (`rustfmt`, `clippy`),
+[Blood `0.0.26`](https://github.com/anomalyco/blood/releases/tag/v0.0.26),
+Clang 16+, a C/C++ toolchain, CMake 3.22+, and on Linux zlib headers plus
+optional FriBiDi (`libfribidi.so.0`) for complex text shaping. For offline
+builds, supply pinned codec archives via `COMIC_SOL_CODEC_ARCHIVES` (see
+[`rust/status/README.md`](rust/status/README.md)).
 
 ```sh
 (cd workflow && blood test --offline)
-cargo test --locked --manifest-path rust/status/Cargo.toml
+cargo test --release --locked --manifest-path rust/status/Cargo.toml
 cargo build --release --locked --manifest-path rust/status/Cargo.toml
 app="$PWD/rust/status/target/release/comic-sol"
 mkdir -p "$HOME/Comics"
@@ -16,18 +23,48 @@ mkdir -p "$HOME/Comics"
 "$app" --json init --title "First light" --starter minimal-one-page --output-root "$HOME/Comics"
 ```
 
-Use the returned project ID under the output root for status, validation and resume. For MCP, launch the same executable with `mcp --root /absolute/path/to/Comics`. See [the agent workflow](skills/comic-sol/SKILL.md). An external agent supplies images and visual reviews. No model credentials belong in the engine.
+Launch the local 18-tool MCP server with `comic-sol mcp --root /abs/path`, or
+the local Studio NDJSON gateway with `comic-sol studio --root /abs/data-root`.
+See [`skills/comic-sol/SKILL.md`](skills/comic-sol/SKILL.md) for the Agent Skill
+workflow.
 
-## How it works
+## Architecture
 
-- [Blood](workflow/main.blood) defines the ordered stages, rewind and completion states, invalidated artifacts and agent vs. local actions. Cargo runs the generator offline on the build host and embeds its output in the executable. Blood never sees a user project.
-- [Rust](rust/status/src) implements the CLI, 18 MCP tools, project transactions, validation, handoff, rendering orchestration and PDF export. The native schema constants, public errors and font policies live in [contract.rs](rust/status/src/contract.rs). Version 2.0.0rc6 identifies the upstream compatibility baseline.
-- [Raster code](rust/status/native/NOTICE.md) still uses C/C++ libraries, including standalone drawing routines from Pillow. The local Python.h is a C type shim. No CPython headers, interpreter, wheel, extension or Python package installation is required.
+- **Blood ([`workflow/main.blood`](workflow/main.blood))**: defines the six
+  ordered stages (`planning`, `storyboard`, `generation`, `lettering`,
+  `composition`, `export`), rewind/completion transitions, invalidated
+  artifacts, and agent vs. local actions. Compiled offline at build time and
+  embedded into the binary; Blood never reads user projects.
+- **Rust ([`rust/status/src`](rust/status/src))**: implements the CLI, frozen
+  18-tool MCP server (`StudioEngine`), full Studio gateway (`StudioGateway` /
+  `comic-sol studio`), schema `1.0`/`1.1` compatibility and transactional
+  migration, guarded crash recovery with journal quarantine, deterministic
+  schema-2.1 Page QA builder & `2.0` -> `2.1` migration, offline dogfood
+  reporting & summary aggregation, handoff archives, lettering/composition, and
+  verified PDF export.
+- **Native C/C++ raster stack ([`rust/status/native/NOTICE.md`](rust/status/native/NOTICE.md))**:
+  links FreeType 2.14.3 (FTL), libjpeg-turbo 3.2.0, Pillow 13.0.0 standalone C
+  drawing routines, prefixed zlib 1.3.1, zlib-ng 2.3.3 (Windows/macOS), and
+  HarfBuzz 14.5.0 + Raqm 0.11.0 (Linux). **Zero Python interpreter, CPython
+  headers, wheels, or Python packages are required at runtime.**
 
-## Native qualification
+## Documentation
 
-[Candidate workflow](.github/workflows/native.yml) builds Linux x86-64, Windows x86-64 and macOS arm64 packages. Check the run for your commit before relying on a platform. Packages are unsigned test artifacts. The [qualification guide](docs/native.md) covers verification, packaging, install safety, replaying a reviewed two-page sample, and benchmarking.
+- [Installation & uninstall guide](docs/install.md)
+- [Platform support & WSL2 qualification matrix](docs/support-matrix.md)
+- [Native candidate qualification & benchmarking](docs/native.md)
+- [Structured error taxonomy (`CS-*`)](docs/structured-errors.md)
+- [Comic Sol Studio native migration plan](docs/studio-migration-plan.md)
+- [Native release trust chain](docs/releases/native-release-trust-chain.md)
+- [Native rollback & recovery runbook](docs/releases/native-rollback-runbook.md)
+- [Production readiness checklist](docs/releases/production-readiness-checklist.md)
+- [Agent development constitution](AGENTS.md)
+- [Security policy](SECURITY.md) · [Privacy](PRIVACY.md) · [Terms](TERMS.md)
 
-[StudioEngine](rust/status/src/mcp.rs) is the local Rust library adapter for the same tool contract. The separate Studio web application still imports the legacy engine. See [integration boundaries](docs/native.md#studio).
+## Branch status
 
-This branch is independent of the signed release channel. The original Python SDK, wheel, tests and release orchestration remain on [main](https://github.com/wenn-id/comicsol/tree/main). No release or migration of existing installations is implied by a successful native build.
+This branch (`native/rust-blood`) produces unsigned candidate builds via
+[`.github/workflows/native.yml`](.github/workflows/native.yml) with read-only
+permissions. Production signing and release publication remain gated on merging
+to protected `main` and completing the external release blockers recorded in
+[`docs/releases/production-readiness-checklist.md`](docs/releases/production-readiness-checklist.md).

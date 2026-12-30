@@ -272,7 +272,7 @@
       ]
     },
     "dogfood": {
-      "help": "usage: comic-sol dogfood [-h] {report,preview,validate} ...\n\npositional arguments:\n  {report,preview,validate}\n\noptions:\n  -h, --help            show this help message and exit\n",
+      "help": "usage: comic-sol dogfood [-h] {report,preview,validate,summary} ...\n\npositional arguments:\n  {report,preview,validate,summary}\n\noptions:\n  -h, --help            show this help message and exit\n",
       "flags": [
         {
           "name": "help",
@@ -491,12 +491,51 @@
           "positionals": [
             "report_path"
           ]
+        },
+        "summary": {
+          "help": "usage: comic-sol dogfood summary [-h] --report REPORT [--report REPORT ...]\n                                 --json-output JSON_OUTPUT\n                                 --markdown-output MARKDOWN_OUTPUT\n\noptions:\n  -h, --help                         show this help message and exit\n  --report REPORT                    validated consented dogfood report path (repeatable)\n  --json-output JSON_OUTPUT          destination path for canonical summary JSON\n  --markdown-output MARKDOWN_OUTPUT  destination path for summary Markdown\n",
+          "flags": [
+            {
+              "name": "help",
+              "aliases": [
+                "-h",
+                "--help"
+              ],
+              "takes_value": false
+            },
+            {
+              "name": "report",
+              "aliases": [
+                "--report"
+              ],
+              "takes_value": true,
+              "required": true,
+              "repeat": true
+            },
+            {
+              "name": "json_output",
+              "aliases": [
+                "--json-output"
+              ],
+              "takes_value": true,
+              "required": true
+            },
+            {
+              "name": "markdown_output",
+              "aliases": [
+                "--markdown-output"
+              ],
+              "takes_value": true,
+              "required": true
+            }
+          ]
         }
       },
       "names": [
         "report",
         "preview",
-        "validate"
+        "validate",
+        "summary"
       ]
     },
     "handoff": {
@@ -823,6 +862,27 @@
         }
       ]
     },
+    "studio": {
+      "help": "usage: comic-sol studio [-h] --root ROOT\n\nRun the local Comic Sol Studio NDJSON gateway pinned to an absolute data root.\n\noptions:\n  -h, --help   show this help message and exit\n  --root ROOT\n",
+      "flags": [
+        {
+          "name": "help",
+          "aliases": [
+            "-h",
+            "--help"
+          ],
+          "takes_value": false
+        },
+        {
+          "name": "root",
+          "aliases": [
+            "--root"
+          ],
+          "takes_value": true,
+          "required": true
+        }
+      ]
+    },
     "skill-install": {
       "help": "usage: comic-sol skill-install [-h]\n                               --target {codex,claude,antigravity,zcode,auto}\n                               --scope {user,project}\n                               [--project-root PROJECT_ROOT]\n\nPlace or remove the canonical Comic Sol Agent Skill bundle.\n\noptions:\n  -h, --help            show this help message and exit\n  --target {codex,claude,antigravity,zcode,auto}\n  --scope {user,project}\n  --project-root PROJECT_ROOT\n",
       "flags": [
@@ -1028,6 +1088,7 @@
     "dogfood",
     "handoff",
     "mcp",
+    "studio",
     "skill-install",
     "skill-uninstall",
     "setup",

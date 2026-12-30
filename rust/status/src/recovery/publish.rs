@@ -11,6 +11,7 @@ use super::{check_existing_regular, recover_one};
 use crate::error::{Error, Result, contract};
 use crate::manifest;
 use crate::project_fs::{self, LockedProject};
+use crate::validation::bytes_hash;
 
 const TX_BASE: &str = "logs/transactions";
 const JOURNAL: &str = "journal.json";
@@ -60,11 +61,20 @@ pub fn publish(project: &LockedProject, operation: &str, changes: Vec<Change>) -
         }
         write_journal(&tx, operation, "committed", &targets)
     })();
-    // Use the same rollback path as the next invocation after a process crash.
-    if recover_one(root, &tx, &id)? {
-        drop(tx);
-        cap::remove_dir(&base, name)?;
-        project_fs::sync_directory(&base)?;
+    // Use the same guarded rollback path as the next invocation after a process crash.
+    match recover_one(root, &tx, &id) {
+        Ok(true) => {
+            drop(tx);
+            cap::remove_dir(&base, name)?;
+            project_fs::sync_directory(&base)?;
+        }
+        Ok(false) => {}
+        Err(rollback_error) => {
+            if outcome.is_ok() {
+                return Err(rollback_error);
+            }
+            return Err(rollback_error);
+        }
     }
     outcome
 }
@@ -174,20 +184,38 @@ fn stage(root: &File, tx: &File, id: &str, index: usize, change: &Change) -> Res
         .and_then(|name| name.to_str())
         .expect("transaction basename");
     let backup_name = format!("backup-{index:03}-{basename}");
-    let backup = if let Some(input) = existing {
+    let (backup, backup_sha256) = if let Some(input) = existing {
         let mut destination = write_new(tx, &backup_name)?;
-        let copied = io::copy(&mut input.take(MAX_BACKUP + 1), &mut destination)?;
-        if copied > MAX_BACKUP {
-            return Err(Error::limit(format!(
-                "the file size limit of {MAX_BACKUP} bytes"
-            )));
+        let mut hasher = sha2::Sha256::new();
+        let mut total = 0u64;
+        let mut buf = [0u8; 64 * 1024];
+        let mut reader = input.take(MAX_BACKUP + 1);
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            if total > MAX_BACKUP {
+                return Err(Error::limit(format!(
+                    "the file size limit of {MAX_BACKUP} bytes"
+                )));
+            }
+            use sha2::Digest;
+            hasher.update(&buf[..n]);
+            destination.write_all(&buf[..n])?;
         }
         destination.sync_all()?;
-        Some(format!("{TX_BASE}/{id}/{backup_name}"))
+        use sha2::Digest;
+        (
+            Some(format!("{TX_BASE}/{id}/{backup_name}")),
+            Some(format!("{:x}", hasher.finalize())),
+        )
     } else {
-        None
+        (None, None)
     };
     let staged = format!("staged-{index:03}-{basename}");
+    let staged_sha256 = bytes_hash(payload);
     let mut destination = write_new(tx, &staged)?;
     destination.write_all(payload)?;
     destination.sync_all()?;
@@ -204,9 +232,14 @@ fn stage(root: &File, tx: &File, id: &str, index: usize, change: &Change) -> Res
     } else {
         None
     };
-    Ok(
-        json!({"path":path,"backup":backup,"staged":format!("{TX_BASE}/{id}/{staged}"),"evidence":evidence}),
-    )
+    Ok(json!({
+        "path": path,
+        "backup": backup,
+        "backup_sha256": backup_sha256,
+        "staged": format!("{TX_BASE}/{id}/{staged}"),
+        "staged_sha256": staged_sha256,
+        "evidence": evidence,
+    }))
 }
 
 fn append_position(file: &mut File) -> Result<(u64, u64, Vec<u8>, bool)> {
@@ -594,9 +627,10 @@ mod tests {
 
     #[test]
     fn writes_resumed_marker_and_missing_evidence_block_create_undo() {
-        // A re-armed journal beside the writes-resumed marker is left
-        // untouched, and a create-undo without staged/evidence
-        // corroboration never deletes on the journal's claim alone.
+        // A re-armed journal beside the writes-resumed marker is refused
+        // and quarantined without deleting newer work, and a create-undo
+        // without staged/evidence corroboration never deletes on the
+        // journal's claim alone.
         for marker in [true, false] {
             let fixture = Fixture::new();
             let path = &fixture.0;
@@ -614,18 +648,20 @@ mod tests {
                 marker,
             );
             let opened = LockedProject::open(path, true);
-            if marker {
-                assert!(opened.is_ok());
-                assert!(path.join("logs/transactions/1/journal.json").is_file());
-            } else {
-                assert!(opened.is_err());
-            }
+            assert!(opened.is_err());
+            assert!(
+                path.join("logs/transactions/1/journal.quarantined.json")
+                    .is_file()
+            );
+            assert!(!path.join("logs/transactions/1/journal.json").exists());
             assert_eq!(
                 b"created",
                 fs::read(path.join("pages/page-001.png"))
                     .unwrap()
                     .as_slice()
             );
+            // Quarantine prevents the failed journal from wedging subsequent opens.
+            assert!(LockedProject::open(path, true).is_ok());
         }
 
         // With the evidence copy present, interrupted-create recovery

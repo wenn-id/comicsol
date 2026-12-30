@@ -19,6 +19,12 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
 }
 
 test "agent gate" {
+    assert stage("planning", "INIT", "SCRIPTED", true, "story_plan,character_bible") == "planning|INIT|SCRIPTED|agent|story_plan,character_bible\n"
+    assert stage("storyboard", "SCRIPTED", "STORYBOARDED", true, "storyboard") == "storyboard|SCRIPTED|STORYBOARDED|agent|storyboard\n"
     assert stage("generation", "REFERENCES_READY", "QA_READY", true, "") == "generation|REFERENCES_READY|QA_READY|agent|\n"
+    assert stage("lettering", "QA_READY", "LETTERED", false, "") == "lettering|QA_READY|LETTERED|finalize|\n"
+    assert stage("composition", "LETTERED", "COMPOSED", false, "composition_cache") == "composition|LETTERED|COMPOSED|finalize|composition_cache\n"
+    assert stage("export", "COMPOSED", "EXPORTED", false, "qa_report,pdf,pdf_verification") == "export|COMPOSED|EXPORTED|finalize|qa_report,pdf,pdf_verification\n"
+    assert action(true) == "agent"
     assert action(false) == "finalize"
 }

@@ -246,8 +246,16 @@ pub(super) fn balloon(image: &mut RgbImage, rect: Rect, tail: &Tail) -> Result<(
     );
     let right = (image.width() as i32).min(bounds[2].ceil() as i32 + 6);
     let bottom = (image.height() as i32).min(bounds[3].ceil() as i32 + 6);
+    if right <= left || bottom <= top {
+        return Err(Error::invalid(
+            "cannot rasterize an empty lettering balloon",
+        ));
+    }
     let (w, h) = ((right - left) as u32, (bottom - top) as u32);
-    if u64::from(w) * u64::from(h) * 36 > 1600 * 2400 * 16 {
+    if w > raster::MAX_DIMENSION / SCALE as u32
+        || h > raster::MAX_DIMENSION / SCALE as u32
+        || u64::from(w) * u64::from(h) * 36 > raster::MAX_PIXELS
+    {
         return Err(Error::limit("the decoded balloon mask limit"));
     }
     let mut mask = GrayImage::new(w * SCALE as u32, h * SCALE as u32);
@@ -279,6 +287,9 @@ pub(super) fn balloon(image: &mut RgbImage, rect: Rect, tail: &Tail) -> Result<(
 }
 
 fn dilate(mask: &GrayImage, radius: u32) -> GrayImage {
+    if mask.width() == 0 || mask.height() == 0 {
+        return GrayImage::new(mask.width(), mask.height());
+    }
     let horizontal = GrayImage::from_fn(mask.width(), mask.height(), |x, y| {
         Luma([
             (x.saturating_sub(radius)..=(x + radius).min(mask.width() - 1))
