@@ -132,6 +132,10 @@ fn build_raster() {
 }
 
 fn main() {
+    println!(
+        "cargo:rustc-env=COMIC_SOL_TARGET={}",
+        env::var("TARGET").unwrap()
+    );
     build_raster();
     embed_skill();
     println!("cargo:rustc-env=COMIC_SOL_VERSION=2.0.0rc6");

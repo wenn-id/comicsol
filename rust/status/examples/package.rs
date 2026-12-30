@@ -33,7 +33,7 @@ fn main() {
     fs::create_dir(&stage).unwrap();
     fs::copy(&source, stage.join(&exe)).unwrap();
     fs::copy(root.join("../../LICENSE"), stage.join("LICENSE")).unwrap();
-    fs::copy(root.join("native/NOTICE.md"), stage.join("NOTICE.md")).unwrap();
+    fs::write(stage.join("NOTICE.md"), notices(root)).unwrap();
     for name in ["install.sh", "install.ps1"] {
         fs::copy(root.join("../../installers").join(name), dest.join(name)).unwrap();
     }
@@ -166,4 +166,90 @@ fn main() {
     }
     fs::write(dest.join("SHA256SUMS"), sums).unwrap();
     println!("Unsigned candidate {archive}");
+}
+
+// Collect notices from the same verified source trees used for this build.
+fn notices(root: &Path) -> String {
+    let mut text = fs::read_to_string(root.join("native/NOTICE.md")).unwrap();
+    let mut append = |label: &str, path: &Path| {
+        let body = fs::read_to_string(path).unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert!(!body.trim().is_empty());
+        text.push_str(&format!("\n## {label}\n\n{body}\n"));
+    };
+    for font in ["OFL-ComicNeue.txt", "OFL-NotoSans.txt"] {
+        append(font, &root.join("../../assets/fonts").join(font));
+    }
+    let build = Path::new(env!("OUT_DIR")).join("native");
+    let mut files = vec![
+        "jpeg-prefix/src/jpeg/LICENSE.md",
+        "jpeg-prefix/src/jpeg/README.ijg",
+        "freetype-prefix/src/freetype/docs/FTL.TXT",
+        "pillow/LICENSE",
+        "archive-zlib/LICENSE",
+    ];
+    if cfg!(target_os = "linux") {
+        files.extend([
+            "harfbuzz-prefix/src/harfbuzz/COPYING",
+            "pillow/src/thirdparty/raqm/COPYING",
+        ]);
+    } else {
+        files.push("zlib-prefix/src/zlib/LICENSE.md");
+    }
+    for file in files {
+        append(file, &build.join(file));
+    }
+    let out = Command::new(env!("CARGO"))
+        .current_dir(root)
+        .args([
+            "metadata",
+            "--locked",
+            "--offline",
+            "--format-version",
+            "1",
+            "--filter-platform",
+            env!("COMIC_SOL_TARGET"),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let metadata: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut crates = std::collections::BTreeMap::new();
+    for p in metadata["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["source"].is_string())
+    {
+        let dir = Path::new(p["manifest_path"].as_str().unwrap())
+            .parent()
+            .unwrap();
+        let name = format!(
+            "{} {}",
+            p["name"].as_str().unwrap(),
+            p["version"].as_str().unwrap()
+        );
+        let mut found = false;
+        for item in fs::read_dir(dir).unwrap() {
+            let path = item.unwrap().path();
+            let file = path.file_name().unwrap().to_string_lossy();
+            if path.is_file()
+                && ["LICENSE", "COPYING", "NOTICE"]
+                    .iter()
+                    .any(|prefix| file.to_ascii_uppercase().starts_with(prefix))
+            {
+                crates.insert(format!("{name} / {file}"), path);
+                found = true;
+            }
+        }
+        assert!(found, "missing license for {name}");
+    }
+    assert!(!crates.is_empty());
+    for (label, path) in crates {
+        append(&label, &path);
+    }
+    text
 }

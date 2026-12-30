@@ -20,7 +20,7 @@ export COMIC_SOL_NATIVE_TEST_EXE="$PWD/../../candidate/unpacked/comic-sol/comic-
 cargo test --locked --release --test lifecycle --test contracts --test pipeline --test native
 ```
 
-Packaging uses Git 2.38 or newer with an isolated temporary object store and a fixed archive timestamp. The assembler refuses an existing destination. It checks the version, creates a platform ZIP, extracts it and compares every payload digest. SHA256SUMS covers both installers and the archive. The embedded CycloneDX 1.6 inventory covers Cargo.lock, including optional target dependencies, and the native archive inputs. It is not a signed provenance attestation. Keep the ZIP, checksums, CI run URL and exact Git SHA together. Discard partial output after any failure.
+Packaging uses Git 2.38 or newer with an isolated temporary object store and a fixed archive timestamp. The assembler collects font, codec and Cargo dependency notices from the local build inputs and requires the original Cargo cache and CMake build tree. It refuses an existing destination. It checks the version, creates a platform ZIP, extracts it and compares every payload digest. SHA256SUMS covers both installers and the archive. The embedded CycloneDX 1.6 inventory covers Cargo.lock, including optional target dependencies, and the native archive inputs. It is not a signed provenance attestation. Keep the ZIP, checksums, CI run URL and exact Git SHA together. Discard partial output after any failure.
 
 ## Install, upgrade and rollback
 

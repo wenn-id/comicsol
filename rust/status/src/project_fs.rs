@@ -134,26 +134,27 @@ pub fn same_directory(left: &File, right: &File) -> io::Result<bool> {
 }
 
 #[cfg(windows)]
-pub fn same_directory(left: &File, right: &File) -> io::Result<bool> {
+fn identity(file: &File) -> io::Result<(u32, u32, u32)> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
     };
 
-    fn identity(file: &File) -> io::Result<(u32, u32, u32)> {
-        let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
-        // The handle stays open and Windows fills the structure on success.
-        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let info = unsafe { info.assume_init() };
-        Ok((
-            info.dwVolumeSerialNumber,
-            info.nFileIndexHigh,
-            info.nFileIndexLow,
-        ))
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // The handle stays open and Windows fills the structure on success.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+        return Err(io::Error::last_os_error());
     }
+    let info = unsafe { info.assume_init() };
+    Ok((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
+}
 
+#[cfg(windows)]
+pub fn same_directory(left: &File, right: &File) -> io::Result<bool> {
     Ok(identity(left)? == identity(right)?)
 }
 
@@ -231,31 +232,17 @@ fn publish_directory_windows(
     cap::rename(from, name, to, destination)
 }
 
-// Traversal handles deliberately deny FILE_SHARE_DELETE. Keep the same object
-// pinned for identity checks, allowing rename only during publication.
+// Windows directory traversal handles deny rename. Hold the parent open,
+// release only the leaf and compare volume and file ID after moving it.
 #[cfg(windows)]
-fn movable(dir: &File) -> io::Result<File> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle};
-    use windows_sys::Win32::{
-        Foundation::INVALID_HANDLE_VALUE,
-        Storage::FileSystem::{
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
-            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, ReOpenFile,
-        },
-    };
-    // SAFETY: dir is live throughout this call. Success returns a new owned handle.
-    let handle = unsafe {
-        ReOpenFile(
-            dir.as_raw_handle(),
-            FILE_GENERIC_READ,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-        )
-    };
-    if handle == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
+fn reopen_moved(parent: &File, name: &Path, expected: (u32, u32, u32)) -> Result<File> {
+    let moved = open_dir(parent, name)?;
+    if identity(&moved)? != expected {
+        return Err(Error::boundary(
+            "directory identity changed during publication",
+        ));
     }
-    Ok(unsafe { File::from_raw_handle(handle) })
+    Ok(moved)
 }
 
 pub struct StagedDirectory<'a> {
@@ -314,18 +301,25 @@ impl<'a> StagedDirectory<'a> {
         self.check_identity(destination, &current)?;
         sync_directory(self.file())?;
         #[cfg(windows)]
-        let current = {
-            self.directory = Some(movable(self.file())?);
-            let pinned = movable(&current)?;
+        let (old, new) = (identity(&current)?, identity(self.file())?);
+        #[cfg(windows)]
+        {
             drop(current);
-            pinned
-        };
+            self.directory = None;
+        }
         exchange(self.parent, &self.name, destination)?;
+        #[cfg(windows)]
+        let current = {
+            reopen_moved(self.parent, destination, new)?;
+            reopen_moved(self.parent, &self.name, old)?
+        };
         if let Err(error) = self
             .check_identity(&self.name, &current)
             .and_then(|()| verify(&current))
             .and_then(|()| sync_directory(self.parent).map_err(Into::into))
         {
+            #[cfg(windows)]
+            drop(current);
             if let Err(rollback) = exchange(self.parent, &self.name, destination) {
                 self.directory = None;
                 return Err(rollback.into());
@@ -345,7 +339,7 @@ impl<'a> StagedDirectory<'a> {
         self.check_identity(destination, &current)?;
         #[cfg(windows)]
         let current = {
-            let pinned = movable(&current)?;
+            let pinned = identity(&current)?;
             drop(current);
             pinned
         };
@@ -353,7 +347,11 @@ impl<'a> StagedDirectory<'a> {
         publish_noreplace(self.parent, destination, self.file(), retired)?;
         let confirm = || -> Result<()> {
             let moved = open_dir(self.file(), retired)?;
-            if !same_directory(&moved, &current)? {
+            #[cfg(windows)]
+            let matches = identity(&moved)? == current;
+            #[cfg(not(windows))]
+            let matches = same_directory(&moved, &current)?;
+            if !matches {
                 return Err(Error::boundary("removed directory identity changed"));
             }
             verify(&moved)?;
@@ -382,12 +380,19 @@ impl<'a> StagedDirectory<'a> {
         sync_directory(self.file())?;
         self.check_identity(&self.name, self.file())?;
         #[cfg(windows)]
-        {
-            self.directory = Some(movable(self.file())?);
-        }
-        publish_noreplace(self.parent, &self.name, self.parent, destination)?;
+        let expected = identity(self.file())?;
         #[cfg(windows)]
-        self.check_identity(destination, self.file())?;
+        {
+            self.directory = None;
+        }
+        let published = publish_noreplace(self.parent, &self.name, self.parent, destination);
+        #[cfg(windows)]
+        if published.is_err() {
+            self.directory = reopen_moved(self.parent, &self.name, expected).ok();
+        } else {
+            reopen_moved(self.parent, destination, expected)?;
+        }
+        published?;
         self.directory = None;
         sync_directory(self.parent)?;
         Ok(())
