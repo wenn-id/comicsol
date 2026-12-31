@@ -10,7 +10,7 @@
 # runtime dependencies that build_portable.py installs into the frozen env
 # from this same lock, plus an explicitly hash-verified pip.
 pillow==13.0.0
-mcp==2.4.0
+mcp==2.4.1
 opentelemetry-api==1.46.2
 pip==26.3.1
 build==1.6.1
