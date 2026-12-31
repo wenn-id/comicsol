@@ -552,3 +552,54 @@ fn gateway_rejects_overlong_keys_and_keeps_frame_boundaries() {
     drop(gateway);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn raster_constraints_fail_closed_and_decoders_reject_truncation() {
+    let root = temp_dir("raster-bounds");
+    let gateway = StudioGateway::open(&root).unwrap();
+    for (name, width, height) in [
+        ("wide.png", 43, 7),
+        ("portrait.jpg", 11, 53),
+        ("square.webp", 21, 21),
+    ] {
+        let path = root.join("staging").join(name);
+        image::RgbImage::from_pixel(width, height, image::Rgb([8, 44, 120]))
+            .save(&path)
+            .unwrap();
+        let params = json!({"staging_input":name});
+        let result = gateway.dispatch("raster.validate", &params).unwrap();
+        assert_eq!(result["width"], width);
+        assert_eq!(result["height"], height);
+        for limit in [
+            json!(0),
+            json!(-1),
+            json!(4294967296u64),
+            json!("2"),
+            json!(100),
+        ] {
+            assert!(
+                gateway
+                    .dispatch(
+                        "raster.validate",
+                        &json!({"staging_input":name,"min_dimension":limit})
+                    )
+                    .is_err()
+            );
+        }
+        assert!(
+            gateway
+                .dispatch(
+                    "raster.validate",
+                    &json!({"staging_input":name,"require_opaque_png":"true"})
+                )
+                .is_err()
+        );
+        let bytes = fs::read(&path).unwrap();
+        for len in [0, 1, 8, 16] {
+            fs::write(&path, &bytes[..len]).unwrap();
+            assert!(gateway.dispatch("raster.validate", &params).is_err());
+        }
+    }
+    drop(gateway);
+    fs::remove_dir_all(root).unwrap();
+}

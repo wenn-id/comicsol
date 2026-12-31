@@ -1447,15 +1447,20 @@ impl StudioGateway {
 
     fn raster_validate(&self, params: &Value) -> Result<Value> {
         let staging_input = req_str(params, "staging_input")?;
-        let min_dim = params
-            .get("min_dimension")
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-            .unwrap_or(1);
-        let require_opaque_png = params
-            .get("require_opaque_png")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let min_dim = match params.get("min_dimension") {
+            None => 1,
+            Some(value) => value
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n > 0)
+                .ok_or_else(|| Error::invalid("min_dimension must be a positive integer"))?,
+        };
+        let require_opaque_png = match params.get("require_opaque_png") {
+            None => false,
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| Error::invalid("require_opaque_png must be boolean"))?,
+        };
         let bytes = self.read_staging_bytes(staging_input, MAX_RASTER_BYTES)?;
         let sha256 = bytes_hash(&bytes);
         let (decoded, format, _encoded_size, orientation) = raster::normalization_source(&bytes)
