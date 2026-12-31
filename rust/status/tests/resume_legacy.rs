@@ -1,4 +1,6 @@
 mod common;
+#[path = "common/fixture.rs"]
+mod fixture;
 use common::{Sandbox, read};
 use serde_json::{Value, json};
 use std::fs;
@@ -214,21 +216,9 @@ fn image_capability_unavailable_block_preserves_handoff_state() {
 
 #[test]
 fn interrupted_reference_requires_regeneration_without_losing_attempts() {
-    fn copy(src: &std::path::Path, dest: &std::path::Path) {
-        fs::create_dir(dest).unwrap();
-        for entry in fs::read_dir(src).unwrap() {
-            let entry = entry.unwrap();
-            let target = dest.join(entry.file_name());
-            if entry.file_type().unwrap().is_dir() {
-                copy(&entry.path(), &target);
-            } else {
-                fs::copy(entry.path(), target).unwrap();
-            }
-        }
-    }
     let s = Sandbox::new("interrupted-reference");
     let dir = s.0.join("interrupted-two-page");
-    copy(
+    fixture::copy_fixture(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/fixtures/interrupted-two-page")
             .as_path(),

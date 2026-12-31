@@ -1,4 +1,6 @@
 mod common;
+#[path = "common/fixture.rs"]
+mod fixture;
 use common::{Sandbox, read};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -370,4 +372,60 @@ fn native_page_qa_publish_deterministic_failures_and_v20_migration() {
     let done = s.ok(&["finalize", p]);
     assert_eq!(done["status"], "COMPLETE");
     assert_eq!(s.ok(&["validate", p, "--stage", "final"]), json!([]));
+}
+
+#[test]
+fn archived_page_review_migrates_only_with_rendered_bindings() {
+    let s = Sandbox::new("archived-page");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let dir = s.0.join("valid-one-page");
+    fixture::copy_fixture(&fixtures.join("valid-one-page"), &dir);
+    let p = dir.to_str().unwrap();
+    s.ok(&["skill", "letter", p]);
+    s.ok(&["skill", "compose", p, "--all"]);
+    let mut record = read(fixtures.join("page-qa-2.0/page-001.json"));
+    let path = dir.join("qa/pages/page-001.json");
+    let migrate = ["skill", "page-quality", p, "--page", "1", "--migrate"];
+    save_json(&path, &record);
+    assert!(!s.invoke(&migrate, None, false)["ok"].as_bool().unwrap());
+    assert_eq!(read(&path), record);
+    // Render-dependent fields are intentionally null in this test fixture.
+    let context = s.ok(&["skill", "page-quality", p, "--context", "--page", "1"]);
+    for key in [
+        "page_sha256",
+        "composition_cache_sha256",
+        "lettering_sha256s",
+    ] {
+        record["bindings"][key] = context["bindings"][key].clone();
+    }
+    let target = &context["dialogue_targets"][0];
+    let review = record["checks"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|check| check["id"] == "bubble-tail-direction")
+        .unwrap();
+    let region = &mut review["regions"][0];
+    assert_eq!(region["panel_id"], target["panel_id"]);
+    assert_eq!(region["text_id"], target["text_id"]);
+    region["tip"] = target["tip"].clone();
+    let expected = review["evidence"].clone();
+    save_json(&path, &record);
+    let result = s.ok(&migrate);
+    assert_eq!(result["migrated"], true);
+    let current = read(&path);
+    assert_eq!(current["schema_version"], "2.1");
+    let checks = current["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 10);
+    assert!(
+        checks
+            .iter()
+            .any(|check| check["id"] == "bubble-tail-direction" && check["evidence"] == expected)
+    );
+    assert!(
+        !current
+            .to_string()
+            .contains("Superseded schema-2.0 engine measurement")
+    );
+    assert_eq!(s.ok(&migrate)["migrated"], false);
 }
