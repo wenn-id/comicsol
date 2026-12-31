@@ -8,7 +8,7 @@ absolute root, health checks and serialized requests. The Rust backend owns
 sessions and SQLite. No Studio files or database were migrated here.
 
 For a reproducible native source pin use
-`550a4a317f96463f430dcdb38f3979f4ec56e11b` after owner review, provided
+`3e46e0b352b6a6985bf98a3d47eace9f13e6b870` after owner review, provided
 the merged engine sources still match. If the owner squashes the branch,
 use the reviewed main commit after confirming source equality and rerunning
 the suite. The PR records the final candidate and simulated tree.

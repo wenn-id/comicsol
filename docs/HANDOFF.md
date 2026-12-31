@@ -27,3 +27,14 @@ These checks do not establish full legacy coverage.
 3. Resolve [owner gates](releases/production-readiness-checklist.md)
    including branch protection and live WSL2. Keep the PR open. No merge,
    signing, promotion or deployment is authorized.
+
+## PR 577 checkpoint
+
+Last completed commit 3e46e0b352b6a6985bf98a3d47eace9f13e6b870 restores the
+standalone container for CI. Docker socket access is unavailable on this VPS.
+The POSIX installer restored both previous trees after an injected late fault.
+The Studio browser run completed four panels, two pages, PDF download, reload
+and restart. No console errors, page errors or HTTP 5xx responses were observed.
+Use [PR 577](https://github.com/wenn-id/comicsol/pull/577) for final checks
+and the exact pin. Continue with the missing external executor and benchmark
+qualification in the parity inventory. Do not infer merge readiness from CI.
