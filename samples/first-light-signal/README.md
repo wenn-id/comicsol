@@ -7,19 +7,9 @@ Use it to see the minimum set of artifacts a finished project contains.
 - Text: two captions and one dialogue balloon
 - Tier: **deterministic** — see [`../README.md`](../README.md) for what that proves
 
-## Build it
+## Reference inputs
 
-From the repository root:
-
-```bash
-"$PYTHON" scripts/build_examples.py --example first-light-signal
-```
-
-The result lands in `build/examples/first-light-signal/` and is validated at the
-`final` stage before the command reports success. It finishes as
-`COMPLETE_WITH_WARNINGS`, which is expected: the artwork-dependent QA checks are
-recorded as unreviewed on a placeholder raster rather than passed. See
-[`../README.md`](../README.md) for the breakdown.
+Use these inputs to inspect the plan and page geometry. The original placeholder builder and its historical output instructions are archived under `legacy/python`.
 
 ## What is committed here
 

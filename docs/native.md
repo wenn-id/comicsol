@@ -14,7 +14,7 @@ for offline builds.
 
 ```sh
 set -eu
-test -z "$(git ls-files '*.py' '*.pyc' '*.pyo' '*.whl')"
+bash ci/native-only.sh
 (cd workflow && blood test --offline)
 cd rust/status
 cargo fmt --check
@@ -66,9 +66,7 @@ MCP contract:
    publishing, page preparation, finalization, PDF/archive export, and stateless
    `raster.validate`/`raster.normalize`.
 
-See [`studio-migration-plan.md`](studio-migration-plan.md) for the full
-inventory of `wenn-id/comic-sol-studio` dependencies and the migration steps
-awaiting maintainer authorization.
+See [current Studio compatibility](migration/studio-compatibility.md) for the downstream pin and test procedure.
 
 ## Reproduce Sunlight Courier
 

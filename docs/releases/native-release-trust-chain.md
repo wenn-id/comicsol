@@ -32,7 +32,7 @@ Every signed native release publishes a single verified bundle containing:
   `attestations: write`, or `contents: write`.
 - **Two-stage production approval**: `.github/workflows/release-native.yml`
   enforces:
-  1. Signed annotated tag on protected `main` matching `contract.rs::VERSION`;
+  1. Signed annotated tag on protected `main` matching `COMIC_SOL_VERSION` in `rust/status/build.rs`;
   2. Zero Python files tracked in the release tree;
   3. Repeatable cross-platform builds (`cmp SHA256SUMS` across two independent
      packaging passes per platform);
@@ -58,8 +58,15 @@ gh attestation verify comic-sol-<version>-<platform>.zip --repo wenn-id/comicsol
 sha256sum -c SHA256SUMS
 ```
 
-> **Note on installer identity during transition:** `installers/install.sh` and
-> `installers/install.ps1` currently retain the upstream `release.yml@refs/heads/main`
-> Cosign identity so existing release verification continues working until the
-> native workflow replaces `release.yml` on `main`. Update the identity pin in
-> both installers in the same PR that cuts `main` over to native releases.
+Both native installers require the identity above. Use a protected main
+caller referencing `wenn-id/comicsol/.github/workflows/release-native.yml@refs/heads/main`.
+Confirm the resulting certificate in a separately approved drill. A caller
+with a different signing identity must fail verification. Keep historical
+installers with their matching historical assets.
+
+The reusable workflow ends at a draft. No production caller is enabled.
+Before enabling it, implement and independently review the signed tag signal,
+ruleset checks, candidate-bound evidence and immutable promotion requirements
+in [stable criteria](v2.0-stable-criteria.md). Check Windows Authenticode and
+macOS Developer ID/notarization requirements with the release owner.
+A checksum signature alone cannot demonstrate OS signing.

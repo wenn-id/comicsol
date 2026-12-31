@@ -124,3 +124,10 @@ Sigstore keyless Cosign verification, SLSA build provenance attestations, and
 protected environment promotion — is defined in
 [`docs/releases/native-release-trust-chain.md`](docs/releases/native-release-trust-chain.md).
 All third-party GitHub Actions are pinned to full 40-character commit SHAs.
+
+## Native candidates
+
+Unsigned qualification artifacts are for isolated tests only. Verify the
+[release identity and provenance](docs/releases/native-release-trust-chain.md)
+before using an installer. Treat handoffs, images and gateway frames as
+untrusted. Keep local stdio behind a trusted process boundary.

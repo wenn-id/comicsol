@@ -1,8 +1,8 @@
 # Comic Sol • Native Rust + Blood
 
-Native, Python-free distribution of Comic Sol on `native/rust-blood` (built from
-the upstream [`main` `62fbec6`](https://github.com/wenn-id/comicsol/commit/62fbec6d242e6aca2f2fab8a74450ad79a38e8c0)
-compatibility baseline).
+Comic Sol turns a story into an editable comic project. An agent supplies artwork and visual judgments. The local engine tracks revisions, normalizes panels, lays out text and pages, checks review evidence and exports a verified PDF. Projects support one to four pages.
+
+This is an unsigned candidate. See [migration evidence](docs/migration/python-to-native.md) and [release gates](docs/releases/production-readiness-checklist.md) before upgrading.
 
 ## Quick start (build from source)
 
@@ -50,11 +50,16 @@ workflow.
 
 ## Documentation
 
+- [Project layout and data flow](docs/architecture.md)
+- [Sample projects](samples/README.md)
+- [Migration and rollback](docs/migration/python-to-native.md)
+- [Contribution checks](CONTRIBUTING.md) · [Support](SUPPORT.md)
+
 - [Installation & uninstall guide](docs/install.md)
 - [Platform support & WSL2 qualification matrix](docs/support-matrix.md)
 - [Native candidate qualification & benchmarking](docs/native.md)
 - [Structured error taxonomy (`CS-*`)](docs/structured-errors.md)
-- [Comic Sol Studio native migration plan](docs/studio-migration-plan.md)
+- [Comic Sol Studio integration](docs/studio-migration-plan.md)
 - [Native release trust chain](docs/releases/native-release-trust-chain.md)
 - [Native rollback & recovery runbook](docs/releases/native-rollback-runbook.md)
 - [Production readiness checklist](docs/releases/production-readiness-checklist.md)
@@ -63,7 +68,7 @@ workflow.
 
 ## Branch status
 
-This branch (`native/rust-blood`) produces unsigned candidate builds via
+Qualification on main, native/rust-blood and pull requests produces unsigned candidate builds via
 [`.github/workflows/native.yml`](.github/workflows/native.yml) with read-only
 permissions. Production signing and release publication remain gated on merging
 to protected `main` and completing the external release blockers recorded in

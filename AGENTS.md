@@ -1,7 +1,7 @@
 # Comic Sol agent development constitution
 
 This file is the non-negotiable contract for any AI agent that changes code,
-tests, packaging, or documentation in `wenn-id/comicsol` (`native/rust-blood`).
+tests, packaging, or documentation in `wenn-id/comicsol` on the native branch and main.
 It records the architectural invariants that would otherwise live only in
 maintainer memory, so delegated implementation work cannot quietly violate them.
 
@@ -20,7 +20,7 @@ Read it before planning a change, and treat every article as a hard gate.
   '*.pyo' '*.whl'` must remain empty on `native/rust-blood`, and the compiled
   `comic-sol` binary must require no Python interpreter at runtime.
 - This file **does not replace** human code review, `SECURITY.md`, `PRIVACY.md`,
-  or the authoritative release gate (`v2.0-stable-criteria.md` on `main`).
+  or the authoritative release gate (`docs/releases/v2.0-stable-criteria.md`).
   Where a documented policy is stricter, the stricter policy wins. Never resolve
   a conflict by relaxing either side: stop and report it.
 - An article may be waived only by an explicit maintainer decision recorded in

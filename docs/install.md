@@ -1,7 +1,8 @@
 # Installing Comic Sol (Native)
 
-Comic Sol (`native/rust-blood`) ships as a single self-contained native binary
-compiled from Rust and Blood with statically linked native raster codecs. **No
+Build candidates using the [source instructions](../README.md). No signed native release is authorized by this migration. The commands below apply to a future independently verified bundle.
+Comic Sol ships as a single native executable
+compiled from Rust and Blood with native raster codecs and platform libraries. **No
 Python interpreter, virtual environment, or pip installation is required at
 runtime.**
 
@@ -26,8 +27,8 @@ sh install.sh \
 ```
 
 Default install root:
-- Linux / WSL2: `${XDG_DATA_HOME:-$HOME/.local/share}/comic-sol`
-- macOS: `$HOME/Library/Application Support/ComicSol`
+- Linux / WSL2: `$HOME/.local/share/comic-sol`
+- macOS: `$HOME/.local/share/comic-sol`
 - Override via `--install-root PATH` or `COMIC_SOL_INSTALL_ROOT`.
 
 > **WSL2 filesystem recommendation:** Install and store Comic Sol projects on
@@ -45,7 +46,7 @@ Default install root:
   -Signature .\SHA256SUMS.sigstore.json
 ```
 
-Default install root: `$env:LOCALAPPDATA\ComicSol` (override via `-InstallRoot`
+Default install root: `$HOME\AppData\Local\ComicSol` (override via `-InstallRoot`
 or `$env:COMIC_SOL_INSTALL_ROOT`).
 
 ## 3. Post-Install Verification

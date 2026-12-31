@@ -41,3 +41,10 @@ Error codes are append-only public API defined in
 | `CS-MCP-001` | `mcp-request` | 2 | Invalid MCP tool parameter |
 | `CS-MCP-002` | `mcp-internal` | 1 | Internal MCP tool failure |
 | `CS-GEN-001` | `unexpected` | 1 | Unexpected internal or skill-verification error |
+
+## Request limits
+
+A JSON object key has the same 65,536-character ceiling as a value. Studio
+returns `CS-SEC-002` for document limits and a null request ID when the frame
+cannot be trusted. Reopen the transport after an oversized frame. Malformed
+JSON is a separate invalid-request condition. Never echo a rejected body.
