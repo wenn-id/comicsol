@@ -1,10 +1,13 @@
 name: Native qualification
 on:
   push:
-    branches: ['native/rust-blood']
+    branches: ['main', 'native/rust-blood']
   pull_request:
-    branches: ['native/rust-blood']
+    branches: ['main', 'native/rust-blood']
   workflow_dispatch:
+concurrency:
+  group: native-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
@@ -65,6 +68,7 @@ jobs:
           set -euo pipefail
           blood --version
           test -z "$(git ls-files '*.py' '*.pyc' '*.pyo' '*.whl')"
+          bash ci/native-only.sh
           cmp references/image-provider-setup.md skills/comic-sol/references/image-provider-setup.md
           (cd workflow && blood test --offline)
           cd rust/status
@@ -92,6 +96,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
+          bash ci/native-only.sh candidate/unpacked/comic-sol/comic-sol candidate/*.zip
           git fetch --no-tags --depth=1 origin 62fbec6d242e6aca2f2fab8a74450ad79a38e8c0
           cd rust/status
           cargo run --release --locked --example replay -- ../.. ../../sunlight-replay
@@ -157,3 +162,21 @@ jobs:
             [$runs[].results[]? | select((.suppressions // []) | length == 0)] as $findings |
             {analyses: ($runs|length), findings: ($findings|length)} | debug |
             (.analyses >= 3 and .findings == 0)'
+  sbom:
+    name: Scan platform SBOMs
+    needs: qualify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: unsigned-*-${{ github.sha }}
+          path: collected
+      - run: |
+          set -euo pipefail
+          files=(collected/*/*.sbom.json)
+          test "${#files[@]}" -eq 3
+          bash ci/scan-sbom.sh "${files[@]}"

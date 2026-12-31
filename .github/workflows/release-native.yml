@@ -62,6 +62,10 @@ jobs:
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$ ]]
           [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test -n "$WSL2_EVIDENCE"
+          test "$GITHUB_REPOSITORY" = wenn-id/comicsol
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_REF_PROTECTED" = true
+          test "$GITHUB_SHA" = "$CANDIDATE_SHA"
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
           git fetch --no-tags origin "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
           test "$(git cat-file -t "refs/tags/${RELEASE_TAG}")" = "tag"
@@ -69,10 +73,12 @@ jobs:
           tag_commit="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
           test "$tag_commit" = "$CANDIDATE_SHA"
           git merge-base --is-ancestor "$tag_commit" refs/remotes/origin/main
+          test "$(git rev-parse refs/remotes/origin/main)" = "$CANDIDATE_SHA"
           git checkout --detach "$CANDIDATE_SHA"
           test -z "$(git ls-files '*.py' '*.pyc' '*.pyo' '*.whl')"
+          bash ci/native-only.sh
           version="${RELEASE_TAG#v}"
-          expected_version="$(sed -n 's/^pub const VERSION: &str = "\([^"]*\)";$/\1/p' rust/status/src/contract.rs)"
+          expected_version="$(sed -n 's/.*COMIC_SOL_VERSION=\([^"]*\)".*/\1/p' rust/status/build.rs)"
           test "$version" = "$expected_version"
           gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag_object_sha}" > tag-api.json
           jq -e '.verification.verified == true' tag-api.json
@@ -228,6 +234,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p bundle
+          bash ci/scan-sbom.sh collected/*/*.sbom.json
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "${{ needs.prepare.outputs.tag_object_sha }}"
           # Verify installers are byte-identical across all platform builds.
           cmp collected/release-platform-linux-x86_64/install.sh collected/release-platform-macos-arm64/install.sh
           cmp collected/release-platform-linux-x86_64/install.sh collected/release-platform-windows-x86_64/install.sh
@@ -265,7 +273,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh release create "$RELEASE_TAG" bundle/* \
+          gh release create "$RELEASE_TAG" bundle/* --verify-tag \
             --draft \
             --prerelease \
             --target "$CANDIDATE_SHA" \
