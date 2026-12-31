@@ -59,6 +59,11 @@ fn main() {
     fs::write(&bundle, b"unsigned test fixture").unwrap();
     let shell = if cfg!(windows) { windows_shell() } else { "sh" };
 
+    let fault_script = home.join(if cfg!(windows) {
+        "fault.ps1"
+    } else {
+        "fault.sh"
+    });
     let invoke =
         |target_root: &Path, uninstall: bool, valid: bool, archive_override: Option<&Path>| {
             let mut c = if cfg!(windows) {
@@ -70,12 +75,21 @@ fn main() {
                     "Bypass",
                     "-File",
                 ])
-                .arg(dist.join("install.ps1"))
+                .arg(if fault_script.is_file() {
+                    fault_script.clone()
+                } else {
+                    dist.join("install.ps1")
+                })
                 .arg("-InstallRoot");
                 cmd
             } else {
                 let mut cmd = Command::new("sh");
-                cmd.arg(dist.join("install.sh")).arg("--install-root");
+                cmd.arg(if fault_script.is_file() {
+                    fault_script.clone()
+                } else {
+                    dist.join("install.sh")
+                })
+                .arg("--install-root");
                 cmd
             };
             c.arg(target_root)
@@ -111,6 +125,12 @@ fn main() {
                     .arg(&bundle);
             }
             let out = c.output().unwrap();
+            if fault_script.is_file() {
+                assert!(
+                    String::from_utf8_lossy(&out.stderr).contains("FAULT_AFTER_SWAP"),
+                    "{out:?}"
+                );
+            }
             assert_eq!(out.status.success(), valid, "{out:?}");
             assert_eq!(fs::read(data.join("existing.txt")).unwrap(), b"user data");
         };
@@ -161,6 +181,44 @@ fn main() {
     fs::write(&bundle, b"invalid").unwrap();
     invoke(&root, false, false, Some(&dist.join(file)));
     fs::write(&bundle, b"unsigned test fixture").unwrap();
+    assert_eq!(fs::read(&app).unwrap(), previous);
+    // Exercise the rollback trap after both trees have been replaced. Only a
+    // disposable copy of the script receives a fault, never the shipped bytes.
+    let (installer, publication, failure) = if cfg!(windows) {
+        (
+            "install.ps1",
+            "$StablePublished = $true",
+            "throw 'FAULT_AFTER_SWAP'",
+        )
+    } else {
+        (
+            "install.sh",
+            "STABLE_PUBLISHED=1",
+            "echo 'FAULT_AFTER_SWAP' >&2\nfalse",
+        )
+    };
+    let script = fs::read_to_string(dist.join(installer)).unwrap();
+    assert_eq!(script.matches(publication).count(), 1);
+    fs::write(
+        &fault_script,
+        script.replace(publication, &format!("{publication}\n{failure}")),
+    )
+    .unwrap();
+    let pointer = fs::read(root.join("active-version")).unwrap();
+    let version = std::str::from_utf8(&pointer).unwrap().trim();
+    let trees = [root.join("bin"), root.join("versions").join(version)];
+    for tree in &trees {
+        fs::write(tree.join("previous-install.txt"), b"previous").unwrap();
+    }
+    invoke(&root, false, false, Some(&dist.join(file)));
+    fs::remove_file(&fault_script).unwrap();
+    for tree in &trees {
+        assert_eq!(
+            fs::read(tree.join("previous-install.txt")).unwrap(),
+            b"previous"
+        );
+    }
+    assert_eq!(fs::read(root.join("active-version")).unwrap(), pointer);
     assert_eq!(fs::read(&app).unwrap(), previous);
 
     // 5. Verify UTF-8 without BOM on active-version marker file.
