@@ -118,6 +118,7 @@ fn main() {
     let (target, os_label, arch_label) = match (env::consts::OS, env::consts::ARCH) {
         ("windows", "x86_64") => ("windows-x86_64", "windows", "x86_64"),
         ("linux", "x86_64") => ("linux-x86_64", "linux", "x86_64"),
+        ("linux", "aarch64") => ("linux-arm64", "linux", "arm64"),
         ("macos", "aarch64") => ("macos-arm64", "macos", "arm64"),
         _ => panic!("unsupported release platform"),
     };

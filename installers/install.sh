@@ -14,7 +14,7 @@ RELEASE_MODE=0
 UNINSTALL=0
 COSIGN_BIN="${COMIC_SOL_COSIGN:-cosign}"
 COSIGN_OIDC_ISSUER="https://token.actions.githubusercontent.com"
-COSIGN_IDENTITY="https://github.com/wenn-id/comicsol/.github/workflows/release.yml@refs/heads/main"
+COSIGN_IDENTITY="https://github.com/wenn-id/comicsol/.github/workflows/release-native.yml@refs/heads/main"
 INSTALL_LOCK_DIR=""
 LOCK_HELD=0
 SECURE_HANDOFF=0
@@ -543,6 +543,10 @@ if [ "$RELEASE_MODE" -eq 1 ]; then
     Linux:x86_64|Linux:amd64)
       ASSET_PLATFORM=linux
       ASSET_ARCH=x86_64
+      ;;
+    Linux:arm64|Linux:aarch64)
+      ASSET_PLATFORM=linux
+      ASSET_ARCH=arm64
       ;;
     Darwin:arm64|Darwin:aarch64)
       ASSET_PLATFORM=macos

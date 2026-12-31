@@ -17,7 +17,7 @@ $InstallMarkerName = ".comic-sol-install"
 $InstallMarkerMagic = "comic-sol-install-v1"
 $CosignCommand = if ($env:COMIC_SOL_COSIGN) { $env:COMIC_SOL_COSIGN } else { "cosign" }
 $CosignOidcIssuer = "https://token.actions.githubusercontent.com"
-$CosignIdentity = "https://github.com/wenn-id/comicsol/.github/workflows/release.yml@refs/heads/main"
+$CosignIdentity = "https://github.com/wenn-id/comicsol/.github/workflows/release-native.yml@refs/heads/main"
 function Write-Utf8NoBom {
     param([string]$Path, [string]$Content)
     [System.IO.File]::WriteAllText($Path, $Content, [System.Text.UTF8Encoding]::new($false))

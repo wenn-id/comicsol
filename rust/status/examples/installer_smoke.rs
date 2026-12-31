@@ -22,7 +22,7 @@ fn main() {
         assert_eq!(args[4], "--certificate-identity");
         assert_eq!(
             args[5],
-            "https://github.com/wenn-id/comicsol/.github/workflows/release.yml@refs/heads/main"
+            "https://github.com/wenn-id/comicsol/.github/workflows/release-native.yml@refs/heads/main"
         );
         assert_eq!(args[6], "--certificate-oidc-issuer");
         assert_eq!(args[7], "https://token.actions.githubusercontent.com");
@@ -47,7 +47,7 @@ fn main() {
     fs::create_dir(&scratch).unwrap();
     let home = scratch.join("home");
     fs::create_dir(&home).unwrap();
-    let root = home.join("runtime");
+    let root = home.join("parent with spaces").join("runtime");
     let data = home.join("projects");
     fs::create_dir(&data).unwrap();
     fs::write(data.join("existing.txt"), b"user data").unwrap();
@@ -100,7 +100,7 @@ fn main() {
                 c.arg(flags[0])
                     .arg(archive_override.unwrap_or(&dist.join(file)))
                     .arg(flags[1])
-                    .arg(if valid {
+                    .arg(if valid || archive_override.is_some() {
                         digest
                     } else {
                         "0000000000000000000000000000000000000000000000000000000000000000"
@@ -151,6 +151,17 @@ fn main() {
             .unwrap()
             .success()
     );
+
+    // Corruption with the correct expected digest and a rejected signature must
+    // both leave the previous installation usable.
+    let previous = fs::read(&app).unwrap();
+    let corrupt = home.join(file);
+    fs::write(&corrupt, b"truncated").unwrap();
+    invoke(&root, false, false, Some(&corrupt));
+    fs::write(&bundle, b"invalid").unwrap();
+    invoke(&root, false, false, Some(&dist.join(file)));
+    fs::write(&bundle, b"unsigned test fixture").unwrap();
+    assert_eq!(fs::read(&app).unwrap(), previous);
 
     // 5. Verify UTF-8 without BOM on active-version marker file.
     let active_bytes = fs::read(root.join("active-version")).unwrap();
