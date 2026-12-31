@@ -1,0 +1,43 @@
+{
+  "name": "comic-sol",
+  "version": "2.0.0rc6",
+  "description": "Provider-neutral, local-first comic production pipeline",
+  "author": {
+    "name": "Alwan Juliawan",
+    "url": "https://github.com/wenn-id"
+  },
+  "homepage": "https://github.com/wenn-id/comicsol",
+  "repository": "https://github.com/wenn-id/comicsol",
+  "license": "MIT",
+  "keywords": [
+    "comic-generation",
+    "manga",
+    "anime",
+    "codex-skill",
+    "developer-tools",
+    "image-generation",
+    "visual-qa",
+    "pdf-export",
+    "local-first"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Comic Sol",
+    "shortDescription": "Provider-neutral, local-first comic production pipeline",
+    "longDescription": "Comic Sol is a provider-neutral, local-first comic production pipeline. The deterministic engine is the product; Agent Skills, CLI, and MCP are adapters. The core CLI does not create artwork by itself: it validates, persists, resumes, repairs, letters, composes, and exports around an agent-supplied compatible image generator. Comic Sol stores no provider credentials.",
+    "developerName": "Alwan Juliawan",
+    "category": "Developer Tools",
+    "capabilities": ["Read", "Write"],
+    "websiteURL": "https://github.com/wenn-id/comicsol",
+    "privacyPolicyURL": "https://github.com/wenn-id/comicsol/blob/main/PRIVACY.md",
+    "termsOfServiceURL": "https://github.com/wenn-id/comicsol/blob/main/TERMS.md",
+    "defaultPrompt": [
+      "Make a 2-page manga about a courier delivering sunlight to an underground city.",
+      "Turn this story into a finished comic with editable intermediate files and a PDF.",
+      "Resume my interrupted Comic Sol project and finish only valid stale stages."
+    ],
+    "brandColor": "#0B1115",
+    "composerIcon": "./assets/comic-sol-logo.png",
+    "logo": "./assets/comic-sol-logo.png"
+  }
+}

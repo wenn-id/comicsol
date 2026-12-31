@@ -70,6 +70,7 @@ jobs:
           test -z "$(git ls-files '*.py' '*.pyc' '*.pyo' '*.whl')"
           bash ci/native-only.sh
           cmp references/image-provider-setup.md skills/comic-sol/references/image-provider-setup.md
+          bash ci/check-skill.sh
           (cd workflow && blood test --offline)
           cd rust/status
           cargo fmt --check
