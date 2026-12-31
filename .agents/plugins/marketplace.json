@@ -1,0 +1,25 @@
+{
+  "name": "comic-sol",
+  "interface": {
+    "displayName": "Comic Sol",
+    "shortDescription": "Provider-neutral, local-first comic production pipeline"
+  },
+  "plugins": [
+    {
+      "name": "comic-sol",
+      "description": "Provider-neutral, local-first comic production pipeline",
+      "longDescription": "Comic Sol is a provider-neutral, local-first comic production pipeline. The deterministic engine is the product; Agent Skills, CLI, and MCP are adapters. The core CLI does not create artwork by itself: it validates, persists, resumes, repairs, letters, composes, and exports around an agent-supplied compatible image generator. Comic Sol stores no provider credentials.",
+      "source": {
+        "source": "url",
+        "url": "https://github.com/wenn-id/comicsol.git",
+        "sha": "cc1334aec617523e052bd9fa7de1a36a2ef58020"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL",
+        "products": ["CODEX"]
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}
