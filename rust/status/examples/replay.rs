@@ -128,5 +128,9 @@ fn main() {
             .unwrap();
     assert_eq!(verification["page_count"], 2);
     assert_eq!(verification["pdf_sha256"], hash(&pdf));
+    assert_eq!(
+        hash(&pdf),
+        "fddf462b5e6021222cfd2f0ea1715622fee938c684a931a52fbf7022bc1d3ea5"
+    );
     println!("Verified two pages. PDF SHA-256 {}", hash(&pdf));
 }

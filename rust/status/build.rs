@@ -35,7 +35,7 @@ fn embed_skill() {
                     .join("/");
                 assert!(
                     !relative.ends_with(".py"),
-                    "Python source in Agent Skill bundle: {relative}"
+                    "Forbidden script in Agent Skill bundle: {relative}"
                 );
                 files.push((
                     relative,
@@ -159,18 +159,32 @@ fn generate_workflow() {
     let table = String::from_utf8(result.stdout).expect("workflow UTF-8");
     let mut stages = String::from("const STAGES: &[Definition] = &[\n");
     let mut names = std::collections::HashSet::new();
+    let mut owners = std::collections::HashSet::new();
+    let mut local_started = false;
     for line in table.lines() {
         let fields: Vec<_> = line.split('|').collect();
         let [name, rewind, complete, action, keys] = fields[..] else {
             panic!("invalid workflow record")
         };
         assert!(names.insert(name) && !name.is_empty());
+        assert!(!rewind.is_empty() && !complete.is_empty() && rewind != complete);
+        assert!(
+            !(local_started && action == "agent"),
+            "agent after local finalization"
+        );
+        local_started |= action == "finalize";
         let runner = match action {
             "agent" => None,
             "finalize" => Some("finalize"),
             _ => panic!("unknown workflow action"),
         };
         let artifacts: Vec<_> = keys.split_terminator(',').collect();
+        for key in &artifacts {
+            assert!(
+                !key.is_empty() && owners.insert(*key),
+                "invalid or duplicate invalidation key"
+            );
+        }
         stages.push_str(&format!("Definition {{name:{name:?},rewind:{rewind:?},complete:{complete:?},runner:{runner:?},artifacts:&{artifacts:?}}},\n"));
     }
     assert_eq!(names.len(), 6);
