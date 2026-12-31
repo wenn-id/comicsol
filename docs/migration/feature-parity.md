@@ -24,7 +24,7 @@ required options, choices, repeatability and help live in
 | Benchmark and release qualification | PARTIAL | Timed CLI and rendering plus package checks. Historical corpus, promotion and visual approval gates outstanding |
 | Plugin | PARTIAL | Metadata, icon, source pin and synchronized files restored. Host install untested |
 | ComfyUI local executor | MISSING | Jailed engine accepts external images. No equivalent workflow mapping or separate loopback executor |
-| Standalone engine OCI distribution | MISSING | Studio image and native ZIP do not replace the original engine container |
+| Standalone engine OCI distribution | PARTIAL | Native Linux amd64 Dockerfile, hardened Compose and CI smoke. Signed publication and qualification still outstanding |
 
 ## Product CLI
 - `comic-sol` -h --help --version --json

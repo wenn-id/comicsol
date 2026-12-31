@@ -24,7 +24,7 @@ and individual assertions still need comparison. No percentage is inferred.
 | test_composition | 19 | PARTIAL | pipeline, hardening_parity, replay |
 | test_concurrency | 20 | PARTIAL | recovery_concurrency, native, studio |
 | test_consistency_benchmark | 36 | PARTIAL | bench, hardening_parity. Corpus scoring and summary decisions outstanding |
-| test_container_contract | 21 | MISSING | Separate integration or packaging surface has no full native equivalent |
+| test_container_contract | 21 | PARTIAL | ci/container.sh and Linux Actions. Image promotion and attestation outstanding |
 | test_core_primitives | 18 | PARTIAL | resume_legacy, contracts, workflow_matches_portable_contract |
 | test_dependency_maintenance | 4 | PARTIAL | package, native.yml and release-native.yml. Promotion drill and coverage policy outstanding |
 | test_distribution | 38 | PARTIAL | package, native.yml and release-native.yml. Promotion drill and coverage policy outstanding |

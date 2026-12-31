@@ -21,6 +21,12 @@ if git grep -InE "$pattern" -- '*.rs' '*.toml' '*.lock' '*.c' '*.cpp' '*.sh' '*.
 else
     test "$?" = 1
 fi
+if [[ ${1:-} == --container-list ]]; then
+    test -s "$2"
+    tr "\n" "\0" <"$2" | reject_paths
+    if grep -Ei "(^|/)(python[0-9.]*|pip[0-9.]*)$|libpython" "$2"; then exit 1; else test "$?" = 1; fi
+    exit 0
+fi
 if [[ $# != 0 ]]; then
     unzip -Z1 "$2" | tr '\n' '\0' | reject_paths
     libs=$(readelf -d "$1")

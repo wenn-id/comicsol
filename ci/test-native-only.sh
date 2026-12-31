@@ -9,6 +9,10 @@ git init -q
 echo 'fn main() {}' > build.rs
 git add build.rs
 bash "$gate"
+printf "opt/comic-sol/comic-sol\n" > image.list
+bash "$gate" --container-list image.list
+printf "usr/bin/%s%s\n" py thon3 >> image.list
+if bash "$gate" --container-list image.list >/dev/null; then exit 1; fi
 for file in sample.PY test.pyw requirements-dev.txt setup.cfg x.whl pyproject.toml; do
     touch "$file"
     git add "$file"

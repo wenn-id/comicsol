@@ -83,3 +83,20 @@ comic-sol --json init --title "First Light" --starter minimal-one-page --output-
   ```
   User project directories are **never** deleted or modified by upgrade or
   uninstall. See [`releases/native-rollback-runbook.md`](releases/native-rollback-runbook.md).
+
+## Local Linux amd64 container
+
+First build and extract the unsigned native candidate on Ubuntu 24.04 using
+[the package example](native.md). From the root run `bash ci/container.sh`
+on a disposable Docker host. It checks the numeric user, binary, doctor,
+MCP handshake and tool count, and inventories OS libraries. The candidate
+SBOM and container OS BOM belong together. No image is pushed.
+
+For local stdio use `docker compose run --rm --build -T comic-sol` with
+a dedicated volume. The service uses UID/GID 10001, no network, a read-only
+root, dropped capabilities, no new privileges, bounded CPU, memory and
+processes, and the default seccomp policy. Keep the data volume, back it up
+before upgrades, and never run a volume-removing teardown on project data.
+This minimal image has basic text shaping only. Keep complex-script work on
+a qualified Linux host with FriBiDi. The image is outside production release
+qualification until its OS inventory, signing and lifecycle gates pass.
