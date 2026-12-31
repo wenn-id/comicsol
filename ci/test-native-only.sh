@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# A disposable index lets us test rejected inputs without changing a checkout.
+set -euo pipefail
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+gate="$PWD/ci/native-only.sh"
+cd "$tmp"
+git init -q
+echo 'fn main() {}' > build.rs
+git add build.rs
+bash "$gate"
+for file in sample.PY test.pyw requirements-dev.txt setup.cfg x.whl pyproject.toml; do
+    touch "$file"
+    git add "$file"
+    if bash "$gate" 2>/dev/null; then exit 1; fi
+    git rm -qf "$file"
+done
+printf 'Command::new("%s%s")\n' py thon3 > build.rs
+git add build.rs
+if bash "$gate" >/dev/null; then exit 1; fi

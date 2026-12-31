@@ -96,6 +96,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
+          bash ci/test-native-only.sh
           bash ci/native-only.sh candidate/unpacked/comic-sol/comic-sol candidate/*.zip
           git fetch --no-tags --depth=1 origin 62fbec6d242e6aca2f2fab8a74450ad79a38e8c0
           cd rust/status
