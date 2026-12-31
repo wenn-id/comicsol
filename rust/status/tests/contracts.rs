@@ -184,3 +184,20 @@ fn invalid_starters_cannot_allocate_projects() {
         assert!(!root.exists());
     }
 }
+
+#[test]
+fn top_level_help_lists_all_public_commands() {
+    let help = Sandbox::new("help")
+        .command()
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let text = String::from_utf8(help.stdout).unwrap();
+    let contract: Value = serde_json::from_str(include_str!("../src/cli-contract.json")).unwrap();
+    let advertised = text.split_once('{').unwrap().1.split_once('}').unwrap().0;
+    for name in contract["names"].as_array().unwrap() {
+        assert!(advertised.split(',').any(|item| name == item), "{name}");
+    }
+    assert!(text.contains("comic-sol skill --help"));
+}

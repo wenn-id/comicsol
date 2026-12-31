@@ -112,7 +112,18 @@ fn parse_document_with_limits(text: &str, label: &str, limits: Limits) -> Result
     let mut pending = vec![&value];
     while let Some(value) = pending.pop() {
         match value {
-            Value::Object(fields) => pending.extend(fields.values()),
+            Value::Object(fields) => {
+                if fields
+                    .keys()
+                    .any(|key| key.chars().count() > limits.string_chars)
+                {
+                    return Err(Error::limit(format!(
+                        "the JSON string length limit of {} characters",
+                        limits.string_chars
+                    )));
+                }
+                pending.extend(fields.values());
+            }
             Value::Array(items) => pending.extend(items),
             Value::String(text) if text.chars().count() > limits.string_chars => {
                 return Err(Error::limit(format!(
@@ -524,4 +535,39 @@ pub fn canonical(value: &Value) -> Vec<u8> {
 pub fn write(value: &Value, mut writer: impl Write) -> io::Result<()> {
     value.serialize(&mut Serializer::with_formatter(&mut writer, StatusJson))?;
     writer.write_all(if cfg!(windows) { b"\r\n" } else { b"\n" })
+}
+
+#[test]
+fn document_boundaries_include_unicode_keys_and_nested_containers() {
+    let check = |input: String, allowed: bool| {
+        let result = parse_document(&input, "boundary");
+        if allowed {
+            assert!(result.is_ok());
+        } else {
+            assert_eq!(result.unwrap_err().code(), "CS-SEC-002");
+        }
+    };
+    for extra in [0, 1] {
+        let text = "語".repeat(MAX_STRING_CHARS + extra);
+        check(format!(r#"{{"{text}":null}}"#), extra == 0);
+        check(format!(r#""{text}""#), extra == 0);
+        check(
+            format!("[{}0]", "0,".repeat(MAX_ENTRIES - 1 + extra)),
+            extra == 0,
+        );
+        check(
+            format!(
+                "{}0{}",
+                "[".repeat(MAX_DEPTH + extra),
+                "]".repeat(MAX_DEPTH + extra)
+            ),
+            extra == 0,
+        );
+        check(
+            format!("0{}", " ".repeat(MAX_BYTES - 1 + extra)),
+            extra == 0,
+        );
+    }
+    check("[".repeat(10_000), false);
+    check(r#"{"escaped":"\"[[[[[]]]]]"}"#.into(), true);
 }

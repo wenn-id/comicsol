@@ -1,5 +1,5 @@
 {
-  "help": "usage: comic-sol [-h] [--version] [--json]\n                 {doctor,init,status,validate,bind-plan,resume,finalize,dogfood,handoff,mcp,skill-install,skill-uninstall,setup,repair,uninstall} ...\n\npositional arguments:\n  {doctor,init,status,validate,bind-plan,resume,finalize,dogfood,handoff,mcp,skill-install,skill-uninstall,setup,repair,uninstall}\n\noptions:\n  -h, --help            show this help message and exit\n  --version             show program's version number and exit\n  --json\n",
+  "help": "usage: comic-sol [-h] [--version] [--json]\n                 {doctor,init,status,validate,bind-plan,resume,finalize,dogfood,handoff,mcp,studio,skill-install,skill-uninstall,setup,repair,uninstall} ...\n\npositional arguments:\n  {doctor,init,status,validate,bind-plan,resume,finalize,dogfood,handoff,mcp,studio,skill-install,skill-uninstall,setup,repair,uninstall}\n\noptions:\n  -h, --help            show this help message and exit\n  --version             show program's version number and exit\n  --json\n",
   "flags": [
     {
       "name": "help",

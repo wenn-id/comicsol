@@ -11,7 +11,9 @@ struct Buffer {
 }
 
 impl Buffer {
-    // The callback must return the pointer and element count of a C allocation of T.
+    // SAFETY: On success the callback transfers a cs_release-compatible allocation
+    // of len initialized, aligned T elements (total bytes <= isize::MAX). No
+    // references may escape the call. On failure C retains cleanup responsibility.
     unsafe fn receive<T: Copy>(call: impl FnOnce(*mut Self) -> i32) -> Option<Vec<T>> {
         let mut buffer = Self {
             data: ptr::null_mut(),

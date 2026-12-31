@@ -506,3 +506,20 @@ fn studio_gateway_full_lifecycle_and_stdio_protocol() {
     drop(gw);
     fs::remove_dir_all(temp).unwrap();
 }
+
+#[test]
+fn gateway_rejects_overlong_keys_and_keeps_frame_boundaries() {
+    let root = temp_dir("gateway-limits");
+    let gateway = StudioGateway::open(&root).unwrap();
+    let request = json!({"op":"studio.meta","id":1,"params":{("a".repeat(65537)):0}});
+    let reply = gateway.handle_frame(&serde_json::to_vec(&request).unwrap());
+    assert_eq!(reply["error"]["code"], "CS-SEC-002");
+    for invalid in [b"{".as_slice(), &[0xff], &vec![b' '; 2097153]] {
+        assert_eq!(gateway.handle_frame(invalid)["ok"], false);
+    }
+    let reply = gateway.handle_frame(br#"{"op":"studio.meta","id":2,"params":{}}"#);
+    assert_eq!(reply["id"], 2);
+    assert_eq!(reply["ok"], true);
+    drop(gateway);
+    fs::remove_dir_all(root).unwrap();
+}
