@@ -192,6 +192,22 @@ fn studio_gateway_full_lifecycle_and_stdio_protocol() {
     assert!(project_path.join("prompts/references/ilya.txt").is_file());
     assert!(project_path.join("prompts/panels/p01-01.txt").is_file());
 
+    let subject = json!({"storage_name":storage_name});
+    let digest = gw.dispatch("project.state_digest", &subject).unwrap();
+    let plan = gw.dispatch("project.read_plan", &subject).unwrap();
+    assert_eq!(digest["engine_state"], plan["engine_state"]);
+    assert_eq!(
+        gw.dispatch("project.migrate_schema", &subject).unwrap()["migrated"],
+        false
+    );
+    let qa = gw
+        .dispatch(
+            "project.run_qa",
+            &json!({"storage_name":storage_name,"stage":"storyboard"}),
+        )
+        .unwrap();
+    assert_eq!(qa["qa"]["valid"], true, "{qa}");
+
     // 4. Handoff prepare (reference phase) + raster validate/normalize + structured CS-HANDOFF-003 error!
     let prep_ref = gw
         .dispatch("handoff.prepare", &json!({"storage_name": storage_name}))
@@ -201,6 +217,10 @@ fn studio_gateway_full_lifecycle_and_stdio_protocol() {
         .as_str()
         .unwrap()
         .to_owned();
+
+    let inspect = gw.dispatch("handoff.inspect", &subject).unwrap();
+    assert!(gw.dispatch("handoff.record_failure", &json!({"storage_name":storage_name,"job_id":ref_job_id,"attempt":0,"category":"executor-failure"})).is_err());
+    assert_eq!(gw.dispatch("handoff.inspect", &subject).unwrap(), inspect);
 
     // Stage an undersized raster -> must fail with CS-HANDOFF-003 and structured `issues` starting with "result raster:"!
     let small_path = temp.join("staging/too-small.png");
@@ -444,6 +464,15 @@ fn studio_gateway_full_lifecycle_and_stdio_protocol() {
         )
         .unwrap();
     assert_eq!(pg_pub["record"]["decision"], "accept");
+
+    let migrated = gw
+        .dispatch(
+            "review.migrate_page",
+            &json!({"storage_name":storage_name,"page_number":1}),
+        )
+        .unwrap();
+    assert_eq!(migrated["migrated"], false);
+    assert_eq!(migrated["record"], pg_pub["record"]);
 
     // 9. Finalize + Export (pdf & archive) + Re-import via `comic-sol studio` stdio subprocess!
     let finalized = gw

@@ -146,11 +146,17 @@ impl StudioGateway {
         if frame.len() > contract::MAX_JSON_BYTES {
             return error_envelope(&Value::Null, Error::limit("the Studio JSON frame limit"));
         }
-        let parsed = std::str::from_utf8(frame)
-            .ok()
-            .and_then(|s| manifest::parse_document(s, "studio request").ok());
-        let Some(request) = parsed.filter(Value::is_object) else {
-            return error_envelope(&Value::Null, Error::invalid("invalid Studio JSON request"));
+        let invalid =
+            || error_envelope(&Value::Null, Error::invalid("invalid Studio JSON request"));
+        let Ok(text) = std::str::from_utf8(frame) else {
+            return invalid();
+        };
+        let request = match manifest::parse_document(text, "studio request") {
+            Ok(value) if value.is_object() => value,
+            Err(error) if error.code() == "CS-SEC-002" => {
+                return error_envelope(&Value::Null, error);
+            }
+            _ => return invalid(),
         };
         let id = request.get("id").cloned().unwrap_or(Value::Null);
         let Some(op) = request.get("op").and_then(Value::as_str) else {

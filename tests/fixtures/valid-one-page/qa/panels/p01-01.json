@@ -1,0 +1,89 @@
+{
+  "bindings": {
+    "clean_height": 588,
+    "clean_path": "panels/p01-01/clean.png",
+    "clean_sha256": "22d1aa0e264f4e8652ca069e4bb238677769b2e07de7e8b5f8681846aa135618",
+    "clean_width": 736,
+    "normalization_path": "panels/p01-01/normalization.json",
+    "normalization_sha256": "adaa2894106419865794442b53c77a3e9e923665c35d61d018345713d78ee88d",
+    "raw_height": 588,
+    "raw_path": "panels/raw/p01-01.png",
+    "raw_sha256": "22d1aa0e264f4e8652ca069e4bb238677769b2e07de7e8b5f8681846aa135618",
+    "raw_width": 736
+  },
+  "checks": [
+    {
+      "evidence": "Character silhouette and identifying wardrobe match the retained reference.",
+      "id": "character-identity",
+      "method": "deterministic-fixture-review",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "offline-fixture-reviewer",
+      "severity": "error"
+    },
+    {
+      "evidence": "Visible limbs and body proportions are coherent within the panel bounds.",
+      "id": "anatomy",
+      "method": "deterministic-fixture-review",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "offline-fixture-reviewer",
+      "severity": "error"
+    },
+    {
+      "evidence": "The depicted pose communicates the storyboard action without ambiguity.",
+      "id": "action",
+      "method": "deterministic-fixture-review",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "offline-fixture-reviewer",
+      "severity": "error"
+    },
+    {
+      "evidence": "The subject and focal area remain readable inside the intended crop.",
+      "id": "composition",
+      "method": "deterministic-fixture-review",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "offline-fixture-reviewer",
+      "severity": "error"
+    },
+    {
+      "evidence": "Wardrobe, palette, and retained props agree with adjacent story context.",
+      "id": "continuity",
+      "method": "deterministic-fixture-review",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "offline-fixture-reviewer",
+      "severity": "error"
+    },
+    {
+      "evidence": "Artwork contains no generated dialogue, captions, logos, or watermarks.",
+      "id": "text-free",
+      "method": "deterministic-fixture-review",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "offline-fixture-reviewer",
+      "severity": "error"
+    },
+    {
+      "evidence": "Image decodes as RGB at the recorded dimensions without corrupt pixels.",
+      "id": "technical",
+      "method": "deterministic-fixture-review",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "offline-fixture-reviewer",
+      "severity": "error"
+    }
+  ],
+  "decision": "accept",
+  "kind": "panel-qa",
+  "review": {
+    "method": "deterministic-fixture-review",
+    "reviewed_at": "2026-07-30T01:00:00Z",
+    "reviewer": "offline-fixture-reviewer"
+  },
+  "schema_version": "2.0",
+  "subject_id": "p01-01",
+  "unresolved_warnings": []
+}

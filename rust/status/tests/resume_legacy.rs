@@ -211,3 +211,46 @@ fn image_capability_unavailable_block_preserves_handoff_state() {
     assert_eq!(after["blocked_reason"], "image-capability-unavailable");
     assert_eq!(after["handoff"], before);
 }
+
+#[test]
+fn interrupted_reference_requires_regeneration_without_losing_attempts() {
+    fn copy(src: &std::path::Path, dest: &std::path::Path) {
+        fs::create_dir(dest).unwrap();
+        for entry in fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            let target = dest.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    let s = Sandbox::new("interrupted-reference");
+    let dir = s.0.join("interrupted-two-page");
+    copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/interrupted-two-page")
+            .as_path(),
+        &dir,
+    );
+    let p = dir.to_str().unwrap();
+    let attempt = dir.join("panels/attempts/p01-02/attempt-01.png");
+    let before = fs::read(&attempt).unwrap();
+    let manifest = fs::read(dir.join("project.json")).unwrap();
+    assert_eq!(s.ok(&["status", p])["status"], "BLOCKED");
+    for _ in 0..2 {
+        let plan = s.ok(&["skill", "resume-plan", p]);
+        for id in ["p01-01", "p01-02"] {
+            assert!(
+                plan.as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["artifact"] == id && row["action"] == "regenerate"),
+                "{plan}"
+            );
+        }
+        assert_eq!(fs::read(&attempt).unwrap(), before);
+        assert_eq!(fs::read(dir.join("project.json")).unwrap(), manifest);
+    }
+}
