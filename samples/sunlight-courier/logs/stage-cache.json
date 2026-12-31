@@ -1,0 +1,54 @@
+{
+  "schema_version": "1.0",
+  "stages": {
+    "composition": {
+      "artifacts": {
+        "pages/page-001.png": "af5505cf85e1ae83cb5d3c0100a0a36604b0dea53f11ffd31395798f3f41deb7",
+        "pages/page-002.png": "913dd06ae0bbd54f32be5c64745d27836eb4c35c8f2b9363aa5070ee3f377999"
+      },
+      "key": "60249b1ea1975de6acd7693e50653b597108ad1cc2c3a943be78dff25f524c0e"
+    },
+    "export": {
+      "artifacts": {
+        "exports/sunlight-courier.pdf": "7fc073bae781af2a4dfa0e6f800757a0a0f3141de25bc722a84afdbc8c964fe2",
+        "qa/report.md": "38f5595cc915756ed65947ad291054d84f29ebac321998f11f2a82b9098d8fdd"
+      },
+      "key": "ec684fff341469f8d7f941c973833c1f4f8c60089fd1a67cd4b5322524e9fefd"
+    },
+    "generation": {
+      "artifacts": {
+        "panels/clean/p01-01.png": "57c9085ca2fcbd9440ecc66498f9701cda28faabee0745f6296445ef908bb92b",
+        "panels/clean/p01-02.png": "4be7108dac24c6084ec3c928197c14a54ef814d1e583123d03a9475b326a6ed6",
+        "panels/clean/p02-01.png": "071bc3933f0459c0d5286d4687e9ae7ba0804e6be97f9bc07cf30133e8f4e0da",
+        "panels/clean/p02-02.png": "3c7a83b584f69e0c9288d67f14643f71fb49a10e089585a66d9cd52731469e55",
+        "panels/raw/p01-01.png": "57c9085ca2fcbd9440ecc66498f9701cda28faabee0745f6296445ef908bb92b",
+        "panels/raw/p01-02.png": "4be7108dac24c6084ec3c928197c14a54ef814d1e583123d03a9475b326a6ed6",
+        "panels/raw/p02-01.png": "071bc3933f0459c0d5286d4687e9ae7ba0804e6be97f9bc07cf30133e8f4e0da",
+        "panels/raw/p02-02.png": "3c7a83b584f69e0c9288d67f14643f71fb49a10e089585a66d9cd52731469e55"
+      },
+      "key": "fe794cb210d8432216226ed6a7138fe4f1d57b207401727f5d796f17154ee14a"
+    },
+    "lettering": {
+      "artifacts": {
+        "panels/p01-01/lettered.png": "ad2adc1e50690b64b4366a94324842cdf4a0f4b7ce942073e34f81f994040558",
+        "panels/p01-02/lettered.png": "271f6f35a8d94d3606cc4a8d9288fc24d41b6daa9eda423732bbb7e9b5408d8d",
+        "panels/p02-01/lettered.png": "b3b8109c2ae53cb44b6e3e5df060c615abd607a058add6e34930e8abc81176eb",
+        "panels/p02-02/lettered.png": "e990b5090a459d452496e370a8cb7aacae7743236d098f27e68212eb4fa57acb"
+      },
+      "key": "2a5dcc83be529b82ca740f43fbc14580ee4f5cedbf2e52e0fee18385e093037d"
+    },
+    "planning": {
+      "artifacts": {
+        "plan/character-bible.json": "86f6568201ebb3f499388b0a2844ebee747bf69a15971ade5d1542c7a2fb621a",
+        "plan/story-plan.json": "582838313c63ffe1f700289124e46203dc93f77d20aa46200d6437053f7e83a9"
+      },
+      "key": "49db6bd61805e58097273de3b4799a77e4c67904c2b399d63155d6dbb7c62e3f"
+    },
+    "storyboard": {
+      "artifacts": {
+        "plan/storyboard.json": "ef5bba8521b06cb7614c477f5d11f21f0da4d92a4312524620804c7dbaa15fa3"
+      },
+      "key": "7bacfea325941232b5dcbc6c84263a2c685284868dd87c88173912f22358452f"
+    }
+  }
+}

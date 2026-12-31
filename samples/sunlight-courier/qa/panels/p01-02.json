@@ -1,0 +1,89 @@
+{
+  "bindings": {
+    "clean_height": 779,
+    "clean_path": "panels/p01-02/clean.png",
+    "clean_sha256": "4be7108dac24c6084ec3c928197c14a54ef814d1e583123d03a9475b326a6ed6",
+    "clean_width": 1024,
+    "normalization_path": "panels/p01-02/normalization.json",
+    "normalization_sha256": "e1b7bb815dab6d06aa0cf8a2ba115f7f1439def771fe57474398b65ab14eb082",
+    "raw_height": 779,
+    "raw_path": "panels/raw/p01-02.png",
+    "raw_sha256": "4be7108dac24c6084ec3c928197c14a54ef814d1e583123d03a9475b326a6ed6",
+    "raw_width": 1024
+  },
+  "checks": [
+    {
+      "evidence": "Character silhouette and identifying wardrobe match the retained reference.",
+      "id": "character-identity",
+      "method": "agent-review",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "release-sample-reviewer",
+      "severity": "error"
+    },
+    {
+      "evidence": "Visible limbs and body proportions are coherent within the panel bounds.",
+      "id": "anatomy",
+      "method": "agent-review",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "release-sample-reviewer",
+      "severity": "error"
+    },
+    {
+      "evidence": "The depicted pose communicates the storyboard action without ambiguity.",
+      "id": "action",
+      "method": "agent-review",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "release-sample-reviewer",
+      "severity": "error"
+    },
+    {
+      "evidence": "The subject and focal area remain readable inside the intended crop.",
+      "id": "composition",
+      "method": "agent-review",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "release-sample-reviewer",
+      "severity": "error"
+    },
+    {
+      "evidence": "Wardrobe, palette, and retained props agree with adjacent story context.",
+      "id": "continuity",
+      "method": "agent-review",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "release-sample-reviewer",
+      "severity": "error"
+    },
+    {
+      "evidence": "Artwork contains no generated dialogue, captions, logos, or watermarks.",
+      "id": "text-free",
+      "method": "agent-review",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "release-sample-reviewer",
+      "severity": "error"
+    },
+    {
+      "evidence": "Image decodes as RGB at the recorded dimensions without corrupt pixels.",
+      "id": "technical",
+      "method": "agent-review",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "release-sample-reviewer",
+      "severity": "error"
+    }
+  ],
+  "decision": "accept",
+  "kind": "panel-qa",
+  "review": {
+    "method": "agent-review",
+    "reviewed_at": "2026-07-30T01:00:00Z",
+    "reviewer": "release-sample-reviewer"
+  },
+  "schema_version": "2.0",
+  "subject_id": "p01-02",
+  "unresolved_warnings": []
+}
