@@ -140,7 +140,7 @@ int cs_font_bitmap(Font *font, unsigned index, unsigned stroke, GlyphBitmap *out
     }
     FT_GlyphSlot slot = font->face->glyph;
     if (stroke) {
-        if (stroke > (unsigned)(LONG_MAX / 64)) {
+        if (stroke > (unsigned long)(LONG_MAX / 64)) {
             return 0;
         }
         FT_Stroker stroker;

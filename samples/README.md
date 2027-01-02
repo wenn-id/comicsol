@@ -1,6 +1,6 @@
 # Official Comic Sol examples
 
-These are the reference projects for "what does Comic Sol actually produce, and how
+These projects show what Comic Sol produces at different stages.
 Sunlight Courier includes review-bound outputs. The two deterministic examples contain editable inputs.
 
 Start with the catalog, then read the evidence tiers and the

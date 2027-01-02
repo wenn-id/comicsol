@@ -523,12 +523,16 @@ rollback() {
 trap 'cleanup_install' EXIT
 trap 'abort_install' INT TERM
 
-if [ -r /proc/version ] && grep -qi microsoft /proc/version 2>/dev/null; then
-  case "$INSTALL_ROOT_DISPLAY" in
+warn_windows_mount() {
+  case "$1" in
     /mnt/[a-zA-Z]|/mnt/[a-zA-Z]/*)
-      echo "Warning: installing on a Windows-mounted WSL2 path ($INSTALL_ROOT_DISPLAY) degrades POSIX permissions and locking; prefer \$HOME/.local/share/comic-sol." >&2
+      echo "Warning: installing on a Windows-mounted WSL2 path ($1) degrades POSIX permissions and locking; prefer \$HOME/.local/share/comic-sol." >&2
       ;;
   esac
+}
+
+if [ -r /proc/version ] && grep -qi microsoft /proc/version 2>/dev/null; then
+  warn_windows_mount "$INSTALL_ROOT_DISPLAY"
 fi
 
 if ! command -v "$COSIGN_BIN" >/dev/null 2>&1; then
@@ -631,7 +635,7 @@ validate_zip() {
       *) echo "unsafe archive member: $member" >&2; exit 1 ;;
     esac
     case "$member" in
-      ../*|*/../*|./*|*/./*|*//*|/*) echo "unsafe archive member: $member" >&2; exit 1 ;;
+      ../*|*/../*|*/..|./*|*/./*|*/.|*//*|/*) echo "unsafe archive member: $member" >&2; exit 1 ;;
       *\\*|[A-Za-z]:/*) echo "unsafe archive member: $member" >&2; exit 1 ;;
     esac
   done < "$listing"

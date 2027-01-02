@@ -1,27 +1,16 @@
 use comic_sol_native_status::{StudioEngine, StudioGateway};
 use serde_json::{Value, json};
+use std::fs;
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::{
-    fs,
-    sync::atomic::{AtomicU64, Ordering},
-};
-
-fn temp_dir(label: &str) -> std::path::PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
-        "comic-sol-{label}-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir(&path).unwrap();
-    path
-}
+use std::process::Stdio;
+mod common;
+use common::Sandbox;
 
 #[test]
 fn studio_contract_and_root_isolation() {
-    let temp = temp_dir("studio");
+    let sandbox = Sandbox::new("studio");
+    let temp = sandbox.0.clone();
     let a = StudioEngine::open(&temp.join("one")).unwrap();
     let b = StudioEngine::open(&temp.join("two")).unwrap();
     assert_eq!(a.tools().len(), 18);
@@ -29,6 +18,37 @@ fn studio_contract_and_root_isolation() {
     let call = |engine: &StudioEngine, name: &str, arguments: Value| {
         engine.call(&serde_json::to_vec(&json!({"name":name,"arguments":arguments})).unwrap())
     };
+    for args in [
+        json!({"title":"Bad","starter":1}),
+        json!({"title":"Bad","source_text":"test","request_settings":[]}),
+    ] {
+        assert!(
+            call(&a, "comic_init", args)
+                .unwrap_err()
+                .to_string()
+                .contains("CS-MCP-001")
+        );
+    }
+    assert!(
+        a.call(&vec![b' '; 2097153])
+            .unwrap_err()
+            .to_string()
+            .contains("CS-SEC-002")
+    );
+    for tool in a.tools() {
+        let name = tool["name"].as_str().unwrap();
+        if name == "comic_doctor" {
+            assert!(call(&a, name, json!({})).is_ok());
+        } else {
+            assert!(
+                call(&a, name, json!({}))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("required argument"),
+                "{name}"
+            );
+        }
+    }
     let init = call(
         &a,
         "comic_init",
@@ -65,12 +85,12 @@ fn studio_contract_and_root_isolation() {
         assert!(a.call(&input).is_err());
     }
     drop((a, b));
-    fs::remove_dir_all(temp).unwrap();
 }
 
 #[test]
 fn studio_gateway_full_lifecycle_and_stdio_protocol() {
-    let temp = temp_dir("studio-gw");
+    let sandbox = Sandbox::new("studio-gw");
+    let temp = sandbox.0.clone();
     assert!(StudioGateway::open(Path::new("relative")).is_err());
     let gw = StudioGateway::open(&temp).unwrap();
 
@@ -138,14 +158,6 @@ fn studio_gateway_full_lifecycle_and_stdio_protocol() {
         include_str!("../../../templates/starters/v1/minimal-one-page/plan/character-bible.json");
     let board_str =
         include_str!("../../../templates/starters/v1/minimal-one-page/plan/storyboard.json");
-    let bible_val: Value = serde_json::from_str(bible_str).unwrap();
-    let ch = &bible_val["characters"][0];
-    let fp = &ch["visual_fingerprint"];
-    // Build canonical identity pack matching bible fingerprint.
-    let fp_compact = serde_json::to_vec(fp).unwrap();
-    let mut fp_sorted: Value = serde_json::from_slice(&fp_compact).unwrap();
-    let _ = &mut fp_sorted;
-    // Derive exact fingerprint sha via a quick starter init or reuse standard helper by creating a starter project:
     let starter = gw
         .dispatch(
             "project.create",
@@ -155,20 +167,17 @@ fn studio_gateway_full_lifecycle_and_stdio_protocol() {
     let starter_storage = starter["storage_name"].as_str().unwrap().to_owned();
     let starter_path = temp.join("projects").join(&starter_storage);
     // Run CLI character-identity --derive --allow-missing-references to get exact identity pack JSON.
-    let exe = std::env::var_os("COMIC_SOL_NATIVE_TEST_EXE")
-        .unwrap_or_else(|| env!("CARGO_BIN_EXE_comic-sol").into());
-    let out = Command::new(&exe)
-        .args([
-            "--json",
-            "skill",
-            "character-identity",
-            starter_path.to_str().unwrap(),
-            "--derive",
-            "--allow-missing-references",
-        ])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
+    sandbox.ok(&[
+        "skill",
+        "character-identity",
+        starter_path.to_str().unwrap(),
+        "--derive",
+        "--allow-missing-references",
+    ]);
+    assert_eq!(
+        common::read(starter_path.join("project.json"))["status"],
+        "STORYBOARDED"
+    );
     let pack_str =
         fs::read_to_string(starter_path.join("plan/character-identity-pack.json")).unwrap();
 
@@ -192,6 +201,16 @@ fn studio_gateway_full_lifecycle_and_stdio_protocol() {
     assert!(project_path.join("prompts/references/ilya.txt").is_file());
     assert!(project_path.join("prompts/panels/p01-01.txt").is_file());
 
+    let changed_board = board_str.replace("quiet wonder", "bright smile");
+    let revised=gw.dispatch("project.update_plan",&json!({"storage_name":storage_name,"plan":{
+        "storyPlan":story_str,"characterBible":bible_str,"storyboard":changed_board,"visualIdentityPack":pack_str
+    }})).unwrap();
+    assert_eq!(revised["snapshot"]["status"], "STORYBOARDED");
+    assert!(
+        fs::read_to_string(project_path.join("prompts/panels/p01-01.txt"))
+            .unwrap()
+            .contains("bright smile")
+    );
     let subject = json!({"storage_name":storage_name});
     let digest = gw.dispatch("project.state_digest", &subject).unwrap();
     let plan = gw.dispatch("project.read_plan", &subject).unwrap();
@@ -305,6 +324,16 @@ fn studio_gateway_full_lifecycle_and_stdio_protocol() {
         .save(temp.join("staging/panel-01.png"))
         .unwrap();
 
+    let qa = project_path.join("qa/panels/p01-01.json");
+    fs::create_dir_all(qa.parent().unwrap()).unwrap();
+    fs::write(&qa, br#"{"decision":"accept"}"#).unwrap();
+    let before = gw.dispatch("handoff.inspect", &subject).unwrap();
+    assert!(gw.dispatch("handoff.submit_raster",&json!({
+        "storage_name":storage_name,"job_id":panel_job_id,"staging_raster":"panel-01.png",
+        "capabilities_used":{"dimensions":true,"localized_edit":false,"reference_images":true}
+    })).is_err());
+    assert_eq!(gw.dispatch("handoff.inspect", &subject).unwrap(), before);
+    fs::remove_file(qa).unwrap();
     let sub_panel = gw
         .dispatch(
             "handoff.submit_raster",
@@ -390,6 +419,16 @@ fn studio_gateway_full_lifecycle_and_stdio_protocol() {
         })
     })
     .collect();
+    let manifest_path = project_path.join("project.json");
+    let original = fs::read(&manifest_path).unwrap();
+    let mut blocked: Value = serde_json::from_slice(&original).unwrap();
+    blocked["status"] = "BLOCKED".into();
+    fs::write(&manifest_path, serde_json::to_vec(&blocked).unwrap()).unwrap();
+    let mut failed = panel_checks.clone();
+    failed[1]["result"] = "fail".into();
+    assert!(gw.dispatch("review.publish_panel",&json!({"storage_name":storage_name,"panel_id":"p01-01","checks":failed,"character_assessments":assessments})).is_err());
+    assert!(!project_path.join("qa/panels/p01-01.json").exists());
+    fs::write(&manifest_path, original).unwrap();
     let p_pub = gw
         .dispatch(
             "review.publish_panel",
@@ -501,16 +540,27 @@ fn studio_gateway_full_lifecycle_and_stdio_protocol() {
     )
     .unwrap();
 
+    let next=gw.dispatch("project.export",&json!({"storage_name":storage_name,"formats":["archive"],"export_dir_name":"proj1","revision":7})).unwrap();
+    assert_ne!(next["outputs"]["archive"]["filename"], archive_name);
+    let tx = project_path.join("logs/transactions/9999");
+    fs::create_dir_all(&tx).unwrap();
+    fs::write(tx.join("journal.quarantined.json"), b"{}").unwrap();
+    let rejected=gw.dispatch("project.export",&json!({"storage_name":storage_name,"formats":["archive"],"export_dir_name":"proj1","revision":8})).unwrap_err();
+    assert_eq!(rejected["error"]["code"], "CS-HANDOFF-002");
     // Test live `comic-sol studio --root` stdio subprocess for import + traversal rejection!
-    let mut child = Command::new(&exe)
+    let mut child = sandbox
+        .command()
         .args(["studio", "--root", temp.to_str().unwrap()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
+    let mut first = br#"{"id":1,"op":"studio.meta","params":{}}"#.to_vec();
+    first.resize(2097152, b' ');
+    first.extend_from_slice(b"\r\n");
+    stdin.write_all(&first).unwrap();
     for frame in [
-        json!({"id": 1, "op": "studio.meta", "params": {}}),
         json!({"id": 2, "op": "project.import", "params": {"container": "c2", "staging_archive": archive_name}}),
         json!({"id": 3, "op": "project.snapshot", "params": {"storage_name": "../escape"}}),
         json!({"id": 4, "op": "raster.validate", "params": {"staging_input": "../escape.png"}}),
@@ -533,13 +583,28 @@ fn studio_gateway_full_lifecycle_and_stdio_protocol() {
     assert_eq!(replies[3]["ok"], false);
 
     drop(gw);
-    fs::remove_dir_all(temp).unwrap();
 }
 
 #[test]
 fn gateway_rejects_overlong_keys_and_keeps_frame_boundaries() {
-    let root = temp_dir("gateway-limits");
+    let sandbox = Sandbox::new("gateway-limits");
+    let root = sandbox.0.clone();
     let gateway = StudioGateway::open(&root).unwrap();
+    for id in ["1e9999", "true", "{}", "[]", "1.5"] {
+        let reply = gateway.handle_frame(format!(r#"{{"id":{id},"op":"studio.meta"}}"#).as_bytes());
+        assert_eq!(reply["ok"], false);
+        assert_eq!(reply["id"], Value::Null);
+    }
+    for container in [json!("CON"), json!("lpt3"), json!(true)] {
+        assert!(
+            gateway
+                .dispatch(
+                    "project.create",
+                    &json!({"container":container,"title":"Reserved","starter":"minimal-one-page"})
+                )
+                .is_err()
+        );
+    }
     let request = json!({"op":"studio.meta","id":1,"params":{("a".repeat(65537)):0}});
     let reply = gateway.handle_frame(&serde_json::to_vec(&request).unwrap());
     assert_eq!(reply["error"]["code"], "CS-SEC-002");
@@ -550,12 +615,12 @@ fn gateway_rejects_overlong_keys_and_keeps_frame_boundaries() {
     assert_eq!(reply["id"], 2);
     assert_eq!(reply["ok"], true);
     drop(gateway);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn raster_constraints_fail_closed_and_decoders_reject_truncation() {
-    let root = temp_dir("raster-bounds");
+    let sandbox = Sandbox::new("raster-bounds");
+    let root = sandbox.0.clone();
     let gateway = StudioGateway::open(&root).unwrap();
     for (name, width, height) in [
         ("wide.png", 43, 7),
@@ -601,5 +666,4 @@ fn raster_constraints_fail_closed_and_decoders_reject_truncation() {
         }
     }
     drop(gateway);
-    fs::remove_dir_all(root).unwrap();
 }

@@ -15,10 +15,10 @@ required options, choices, repeatability and help live in
 | Studio stdio, planning, snapshots and page flow | PARTIAL | [Gateway record](studio-compatibility.md). Includes failed dispatch paths |
 | Character identity, quality, reference and repair strategy, SFX | PARTIAL | Skill dispatch and end-to-end generation. Original negative cases not fully mapped |
 | Handoff lifecycle and portable archive | PARTIAL | Import, export, invalid paths and interrupted recovery covered. Complete legacy retry matrix remains |
-| Raster normalization, lettering, page composition, export | VERIFIED | Three decoders, PNG/JPEG/WebP truncation, four-page fixture, two bound Sunlight pages and PDF hash |
+| Raster normalization, lettering, page composition, export | PARTIAL | Three decoders, PNG/JPEG/WebP truncation including native JPEG scan loss, four-page fixture, two bound Sunlight pages and PDF hash |
 | Typography, complex scripts and font coverage | PARTIAL | Platform shaping varies. No new multilingual human review |
 | Schema migration and Page QA | VERIFIED | Nonmutating 1.0 read, journaled migration and real 2.0 fixture rebound per original fixture contract |
-| Resume, cache, locking, recovery | VERIFIED | Interrupted legacy project, torn events, quarantine, stale stages, preservation and concurrent writers |
+| Resume, cache, locking, recovery | PARTIAL | Interrupted legacy project, torn events, quarantine, stale stages, preservation and concurrent stage writers. Cross-platform qualification pending |
 | Installer, skill management, client setup, repair and removal | PARTIAL | Installer fixture, configuration preservation and idempotence. Signed upgrade and WSL2 outstanding |
 | Dogfood and summary | VERIFIED | Offline report and aggregation tests |
 | Benchmark and release qualification | PARTIAL | Timed CLI and rendering plus package checks. Historical corpus, promotion and visual approval gates outstanding |

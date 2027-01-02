@@ -194,7 +194,7 @@ fn recover_one(root: &File, dir: &File, id: &str) -> Result<bool> {
             #[cfg(not(windows))]
             let reparse = false;
             if reparse || meta.is_symlink() || !meta.is_file() {
-                let _ = quarantine_journal(dir);
+                quarantine_journal(dir)?;
                 return Err(Error::boundary(
                     "journal.json is not a regular file; refusing to act on it",
                 ));
@@ -204,22 +204,22 @@ fn recover_one(root: &File, dir: &File, id: &str) -> Result<bool> {
     let journal = match manifest::read_journal(dir) {
         Ok(value) => value,
         Err(error) => {
-            let _ = quarantine_journal(dir);
+            quarantine_journal(dir)?;
             return Err(error);
         }
     };
     if !journal.is_object() {
-        let _ = quarantine_journal(dir);
+        quarantine_journal(dir)?;
         return Err(Error::invalid("journal is not an object"));
     }
     if let Some(version) = journal.get("schema_version")
         && version.as_str() != Some(contract::JOURNAL_SCHEMA_VERSION)
     {
-        let _ = quarantine_journal(dir);
+        quarantine_journal(dir)?;
         return Err(Error::invalid("unsupported journal schema_version"));
     }
     let Some(entries) = journal.get("targets").and_then(Value::as_array) else {
-        let _ = quarantine_journal(dir);
+        quarantine_journal(dir)?;
         return Err(Error::invalid("journal targets is not a list"));
     };
     let writes_resumed = project_fs::metadata(dir, Path::new("writes-resumed"))?.is_some();
@@ -232,13 +232,13 @@ fn recover_one(root: &File, dir: &File, id: &str) -> Result<bool> {
             {
                 Ok(plan) => plan,
                 Err(error) => {
-                    let _ = quarantine_journal(dir);
+                    quarantine_journal(dir)?;
                     return Err(error);
                 }
             };
             for undo in &plan {
                 if let Err(error) = undo.check(root, dir) {
-                    let _ = quarantine_journal(dir);
+                    quarantine_journal(dir)?;
                     return Err(error);
                 }
             }
@@ -249,13 +249,13 @@ fn recover_one(root: &File, dir: &File, id: &str) -> Result<bool> {
                 }
             }
             if let Err(error) = rollback_errors.finish() {
-                let _ = quarantine_journal(dir);
+                quarantine_journal(dir)?;
                 return Err(error);
             }
         }
         Some("staging" | "rolled_back" | "committed") => {}
         _ => {
-            let _ = quarantine_journal(dir);
+            quarantine_journal(dir)?;
             return Err(Error::invalid("journal has unknown phase"));
         }
     }
@@ -290,6 +290,17 @@ fn discard_unpublished(dir: &File) -> Result<bool> {
     Ok(only_temps)
 }
 
+fn protected(path: &Path) -> bool {
+    let parts: Vec<_> = path
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect();
+    parts[0].eq_ignore_ascii_case(project_fs::LOCK_NAME)
+        || (parts.len() >= 2
+            && parts[0].eq_ignore_ascii_case("logs")
+            && parts[1].eq_ignore_ascii_case("transactions"))
+}
+
 fn undo_for(entry: &Value, id: &str) -> Result<Undo> {
     let malformed = || Error::invalid("transaction journal entry is invalid");
     if !entry.is_object() {
@@ -303,15 +314,7 @@ fn undo_for(entry: &Value, id: &str) -> Result<Undo> {
     }
     let raw_path = entry["path"].as_str().ok_or_else(malformed)?.to_owned();
     let path = project_fs::relative_path(&raw_path)?;
-    let parts: Vec<_> = path
-        .components()
-        .map(|part| part.as_os_str().to_string_lossy())
-        .collect();
-    if parts[0].eq_ignore_ascii_case(project_fs::LOCK_NAME)
-        || (parts.len() >= 2
-            && parts[0].eq_ignore_ascii_case("logs")
-            && parts[1].eq_ignore_ascii_case("transactions"))
-    {
+    if protected(&path) {
         return Err(Error::boundary(
             "security-error: recovery target is protected",
         ));

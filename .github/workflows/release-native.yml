@@ -16,14 +16,9 @@ on:
         required: true
         type: string
       wsl2_qualification_url:
-        description: "Evidence URL or artifact reference for live WSL2 qualification"
+        description: "HTTPS evidence URL for live WSL2 qualification"
         required: true
         type: string
-    secrets:
-      RELEASE_RULESETS_APP_ID:
-        required: true
-      RELEASE_RULESETS_APP_PRIVATE_KEY:
-        required: true
 
 concurrency:
   group: native-release-${{ inputs.release_tag }}
@@ -61,7 +56,7 @@ jobs:
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$ ]]
           [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          test -n "$WSL2_EVIDENCE"
+          [[ "$WSL2_EVIDENCE" =~ ^https://[^/[:space:]]+(/[^[:space:]]*)?$ ]]
           test "$GITHUB_REPOSITORY" = wenn-id/comicsol
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_REF_PROTECTED" = true
@@ -70,6 +65,7 @@ jobs:
           git fetch --no-tags origin "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
           test "$(git cat-file -t "refs/tags/${RELEASE_TAG}")" = "tag"
           tag_object_sha="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}")"
+          [[ "$tag_object_sha" =~ ^[0-9a-f]{40}$ ]]
           tag_commit="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
           test "$tag_commit" = "$CANDIDATE_SHA"
           git merge-base --is-ancestor "$tag_commit" refs/remotes/origin/main
@@ -151,6 +147,7 @@ jobs:
       - name: Verify, build, and package repeatably
         run: |
           set -euo pipefail
+          bash ci/check-skill.sh
           (cd workflow && blood test --offline)
           cd rust/status
           cargo fmt --check
@@ -161,6 +158,9 @@ jobs:
           cargo run --release --locked --example package -- ../../release-repeat
           cmp ../../release-out/SHA256SUMS ../../release-repeat/SHA256SUMS
           cargo run --release --locked --example installer_smoke -- ../../release-out
+      - name: Verify packaged native runtime
+        if: runner.os == 'Linux'
+        run: bash ci/native-only.sh release-out/unpacked/comic-sol/comic-sol release-out/*.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: release-platform-${{ matrix.platform }}
@@ -209,6 +209,7 @@ jobs:
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       CANDIDATE_SHA: ${{ needs.prepare.outputs.sha }}
+      TAG_OBJECT_SHA: ${{ needs.prepare.outputs.tag_object_sha }}
     steps:
       - name: Enforce protected release-production environment approval
         shell: bash
@@ -234,8 +235,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p bundle
-          bash ci/scan-sbom.sh collected/*/*.sbom.json
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "${{ needs.prepare.outputs.tag_object_sha }}"
+          sboms=(collected/*/*.sbom.json)
+          test "${#sboms[@]}" -eq 3
+          bash ci/scan-sbom.sh "${sboms[@]}"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$TAG_OBJECT_SHA"
           # Verify installers are byte-identical across all platform builds.
           cmp collected/release-platform-linux-x86_64/install.sh collected/release-platform-macos-arm64/install.sh
           cmp collected/release-platform-linux-x86_64/install.sh collected/release-platform-windows-x86_64/install.sh
@@ -248,7 +251,7 @@ jobs:
             cp "collected/release-platform-${plat}"/*.sbom.json bundle/
             cp "collected/release-platform-${plat}"/*.metadata.json bundle/
           done
-          (cd bundle && LC_ALL=C sha256sum $(ls -1 | sort) > ../SHA256SUMS)
+          (cd bundle && export LC_ALL=C && printf '%s\0' * | sort -z | xargs -0 sha256sum > ../SHA256SUMS)
           mv SHA256SUMS bundle/SHA256SUMS
           cosign sign-blob --yes \
             --bundle bundle/SHA256SUMS.sigstore.json \

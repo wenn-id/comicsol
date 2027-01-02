@@ -292,13 +292,20 @@ impl Font {
         let pad_y = (2.0 * stroke as f32 + fy).ceil() as i64;
         let w = i64::from(run.x_max) - i64::from(run.x_min) + pad_x;
         let h = i64::from(run.y_max) - i64::from(run.y_min) + pad_y;
-        if w <= 0
-            || h <= 0
+        if w < 0
+            || h < 0
             || w > i64::from(super::raster::MAX_DIMENSION)
             || h > i64::from(super::raster::MAX_DIMENSION)
             || (w as u64).checked_mul(h as u64)? > super::raster::MAX_PIXELS
         {
             return None;
+        }
+        if w == 0 || h == 0 {
+            return Some((
+                GrayImage::new(0, 0),
+                x as i32 + run.x_min - stroke,
+                y as i32 - run.y_max - stroke,
+            ));
         }
         let (w, h) = (w as i32, h as i32);
         let unfilled = run
@@ -438,4 +445,13 @@ mod tests {
             assert_eq!(bytes_hash(mask.as_raw()), hash);
         }
     }
+}
+
+#[test]
+fn jpeg_rejects_truncated_scan_and_mismatched_dimensions() {
+    let image = RgbImage::from_fn(64, 64, |x, y| image::Rgb([x as u8, y as u8, (x * y) as u8]));
+    let bytes = jpeg(&image).unwrap();
+    assert!(decode_jpeg(&bytes, 64, 64).is_some());
+    assert!(decode_jpeg(&bytes, 63, 64).is_none());
+    assert!(decode_jpeg(&bytes[..bytes.len() - 16], 64, 64).is_none());
 }

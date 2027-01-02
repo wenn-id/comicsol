@@ -6,6 +6,7 @@ mod doctor;
 mod dogfood;
 mod error;
 mod finalize;
+mod geometry;
 mod human;
 mod init;
 mod manifest;

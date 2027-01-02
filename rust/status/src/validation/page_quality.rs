@@ -33,27 +33,9 @@ const BINDINGS: &[&str] = &[
     "storyboard_path",
     "storyboard_sha256",
 ];
-const CHECKS: &[&str] = &[
-    "clipped-text",
-    "text-overlap",
-    "face-action-obstruction",
-    "bubble-tail-direction",
-    "reading-order",
-    "accidental-text-watermark",
-    "layout-border-integrity",
-    "balloon-subject-obstruction",
-    "bubble-tail-geometry",
-    "balloon-crowding",
-];
-const DETERMINISTIC: &[&str] = &[
-    "clipped-text",
-    "text-overlap",
-    "reading-order",
-    "layout-border-integrity",
-    "balloon-subject-obstruction",
-    "bubble-tail-geometry",
-    "balloon-crowding",
-];
+use crate::page_quality::{
+    DETERMINISTIC_PAGE_CHECK_IDS as DETERMINISTIC, PAGE_CHECK_IDS as CHECKS,
+};
 const PANEL_BINDINGS: &[(&str, &str, &str)] = &[
     ("lettering_sha256s", "lettering.json", "lettering"),
     (

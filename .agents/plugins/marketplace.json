@@ -12,7 +12,7 @@
       "source": {
         "source": "url",
         "url": "https://github.com/wenn-id/comicsol.git",
-        "sha": "cc1334aec617523e052bd9fa7de1a36a2ef58020"
+        "sha": "62fbec6d242e6aca2f2fab8a74450ad79a38e8c0"
       },
       "policy": {
         "installation": "AVAILABLE",

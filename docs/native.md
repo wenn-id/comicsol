@@ -34,7 +34,7 @@ archive timestamp (`2000-01-01T00:00:00Z`). It generates:
 - `comic-sol-<version>-<platform>.zip` (containing `comic-sol[.exe]`, `LICENSE`,
   `NOTICE.md`, and `sbom.cdx.json`)
 - standalone `comic-sol-<version>-<platform>.sbom.json` (deterministic
-  platform-filtered CycloneDX 1.6 with UUIDv5 `serialNumber`, `bom-ref`, SPDX
+  platform-filtered CycloneDX 1.6 with UUIDv8 `serialNumber`, `bom-ref`, SPDX
   `licenses`, `purl`, SHA-256 `hashes`, `metadata.tools`, embedded OFL-1.1
   fonts, native codecs, and `dependencies` graph)
 - standalone `comic-sol-<version>-<platform>.metadata.json`
@@ -84,9 +84,9 @@ report, and validates `--stage final`.
 ## Benchmark
 
 Run `cargo run --release --locked --example bench -- /absolute/candidate [/absolute/reference]`:
-measures startup + `init`, `status`, `validate`, `resume`, plus full synthetic
-render (`normalize`, `letter`, `compose`, `page-quality`, `finalize`) timing
-across fresh temporary projects.
+measures startup + `init`, `status`, `validate`, `resume`, and candidate-only synthetic
+normalization, lettering, composition and deterministic page review context
+across fresh temporary projects. Finalization is outside this benchmark.
 
 ## Release decision
 

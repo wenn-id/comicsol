@@ -191,6 +191,21 @@ pub fn record_attempt(
     Ok(counts)
 }
 
+pub(crate) fn check_promotion(root: &File, panel: &str) -> Result<()> {
+    let review = format!("qa/panels/{panel}.json");
+    if let Some(record) = read_value(root, &review).map_err(|error| {
+        if error.code() == "CS-SEC-002" {
+            error
+        } else {
+            Error::invalid("ValueError")
+        }
+    })? && record["decision"] != "regenerate"
+    {
+        return Err(Error::invalid("ValueError"));
+    }
+    Ok(())
+}
+
 pub fn promote(locked: &LockedProject, panel: &str, path: &str) -> Result<Value> {
     let root = locked.root();
     let (new, _) = read_raster(root, path, false)?;
@@ -203,17 +218,7 @@ pub fn promote(locked: &LockedProject, panel: &str, path: &str) -> Result<Value>
         if old == new {
             return Ok(destination.into());
         }
-        let review = format!("qa/panels/{panel}.json");
-        if let Some(record) = read_value(root, &review).map_err(|error| {
-            if error.code() == "CS-SEC-002" {
-                error
-            } else {
-                Error::invalid("ValueError")
-            }
-        })? && record["decision"] != "regenerate"
-        {
-            return Err(Error::invalid("ValueError"));
-        }
+        check_promotion(root, panel)?;
         if let Ok(Some(plan)) = read_value(root, "logs/repair-plan.json")
             && let Some(strategy) = items(&plan["panels"])
                 .iter()
@@ -608,7 +613,7 @@ fn scan_temporary(
     Ok(())
 }
 
-fn update_handoff(
+pub(crate) fn update_handoff(
     locked: &LockedProject,
     state: &Value,
     target: &str,

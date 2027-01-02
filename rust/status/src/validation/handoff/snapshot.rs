@@ -70,17 +70,6 @@ pub(super) fn next_action(phase: &str, jobs: &[Value]) -> &'static str {
 
 pub fn inspect_project(path: &Path) -> Result<Value> {
     let root = project_fs::project_root(path)?;
-    let project = manifest::read_project(&root, true)?;
-    if project["schema_version"] == crate::error::contract::LEGACY_PROJECT_SCHEMA_VERSION
-        || empty_binding(&project["handoff"])
-    {
-        return Ok(unprepared_view(&project));
-    }
-    if !project["handoff"].is_object() {
-        return Err(handoff_error(
-            "project.json.handoff: required object is missing",
-        ));
-    }
     let lock = ProjectLock::acquire(&root, Duration::from_secs(10))?;
     crate::recovery::recover(&root, &lock)?;
     inspect_locked(&root)
@@ -94,28 +83,24 @@ fn unprepared_view(project: &Value) -> Value {
 }
 
 pub(crate) fn inspect_locked(root: &File) -> Result<Value> {
+    Ok(inspect_with_bindings_locked(root)?.0)
+}
+pub(crate) fn inspect_with_bindings_locked(root: &File) -> Result<(Value, Option<Value>)> {
     let project = manifest::read_project(root, true)?;
     if project["schema_version"] == crate::error::contract::LEGACY_PROJECT_SCHEMA_VERSION
         || empty_binding(&project["handoff"])
     {
-        return Ok(unprepared_view(&project));
+        return Ok((unprepared_view(&project), None));
     }
     if !project["handoff"].is_object() {
         return Err(handoff_error(
             "project.json.handoff: required object is missing",
         ));
     }
-    Ok(snapshot(root, &project)?.map_or_else(
-        || unprepared_view(&project),
-        |snapshot| snapshot.inspect(&project["status"]),
-    ))
-}
-
-pub(crate) fn agent_bindings_locked(root: &File) -> Result<Option<Value>> {
-    let project = manifest::read_project(root, true)?;
     let Some(snap) = snapshot(root, &project)? else {
-        return Ok(None);
+        return Ok((unprepared_view(&project), None));
     };
+    let view = snap.inspect(&project["status"]);
     let mut jobs = serde_json::Map::new();
     for descriptor in items(&snap.handoff["jobs"]) {
         if let (Some(id), Some(sha)) =
@@ -124,10 +109,13 @@ pub(crate) fn agent_bindings_locked(root: &File) -> Result<Option<Value>> {
             jobs.insert(id.to_owned(), sha.into());
         }
     }
-    Ok(Some(json!({
-        "locked_scope_sha256": snap.handoff["locked_scope_sha256"],
-        "jobs": jobs,
-    })))
+    Ok((
+        view,
+        Some(json!({
+            "locked_scope_sha256": snap.handoff["locked_scope_sha256"],
+            "jobs": jobs,
+        })),
+    ))
 }
 
 pub(crate) fn accepted_raster_locked(root: &File, job_id: &str) -> Result<(Vec<u8>, String)> {
@@ -175,15 +163,18 @@ pub(crate) fn committed_promotion_locked(
     job_id: &str,
     expected_checksum: &str,
 ) -> Result<Option<Value>> {
-    for ordinal in 1..=3u64 {
-        let attempt_id = contract::attempt_id(job_id, ordinal);
-        let rel = format!("generation/receipts/{attempt_id}.json");
-        let Ok(Some(receipt)) = read_value(root, &rel) else {
-            continue;
-        };
-        if !super::valid_receipt(&receipt) {
-            continue;
-        }
+    let project = manifest::read_project(root, true)?;
+    if empty_binding(&project["handoff"]) {
+        return Ok(None);
+    }
+    let Some(snap) = snapshot(root, &project)?.filter(|snap| !snap.stale) else {
+        return Ok(None);
+    };
+    let Some(job) = snap.jobs.get(job_id) else {
+        return Ok(None);
+    };
+    for (rel, receipt) in snap.receipts.get(job_id).into_iter().flatten() {
+        let attempt_id = &receipt["attempt_id"];
         if receipt["outcome"] != "success"
             || receipt["job_id"] != job_id
             || receipt["raster_sha256"] != expected_checksum
@@ -200,8 +191,7 @@ pub(crate) fn committed_promotion_locked(
             continue;
         }
         let mut promoted = false;
-        if let Ok(job) = document(root, &format!("generation/jobs/{job_id}.json"))
-            && job["subject_kind"] == "panel"
+        if job["subject_kind"] == "panel"
             && let Some(subject_id) = job["subject_id"].as_str()
             && let Ok(raw) = read(root, &format!("panels/raw/{subject_id}.png"), MAX_READ)
             && bytes_hash(&raw) == expected_checksum

@@ -52,12 +52,16 @@ fn decode_raster_checked(
     ) {
         return Err(RasterError::UnsupportedFormat);
     }
+    let decode_error = |error| match error {
+        image::ImageError::Limits(_) => RasterError::PixelLimitExceeded,
+        _ => RasterError::Unreadable,
+    };
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_PIXELS as u32);
     limits.max_image_height = Some(MAX_PIXELS as u32);
     reader.limits(limits);
-    let mut decoder = reader.into_decoder().map_err(|_| RasterError::Unreadable)?;
+    let mut decoder = reader.into_decoder().map_err(decode_error)?;
     let (width, height) = decoder.dimensions();
     if width == 0 || height == 0 {
         return Err(RasterError::Unreadable);
@@ -74,7 +78,7 @@ fn decode_raster_checked(
             native::decode_jpeg(bytes, width, height).ok_or(RasterError::Unreadable)?,
         )
     } else {
-        DynamicImage::from_decoder(decoder).map_err(|_| RasterError::Unreadable)?
+        DynamicImage::from_decoder(decoder).map_err(decode_error)?
     };
     if let Some(orientation) = orientation {
         image.apply_orientation(orientation);

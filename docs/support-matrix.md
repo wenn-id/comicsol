@@ -11,7 +11,7 @@ explicitly — Linux CI is **never** treated as WSL2 qualification.
 | Windows (`windows-2025`) | `x86_64` | `basic` (FreeType kerning & metrics) | FreeType 2.14.3, libjpeg-turbo 3.2.0, Pillow 13.0.0 C routines, zlib-ng 2.3.3, prefixed zlib 1.3.1 | CI coverage, see exact candidate run (tests, clippy, fmt, repeatable packaging, installer smoke) |
 | Linux | arm64 | Same native shaping path as Linux x86_64 | Local candidate packaging | VPS only, no production asset |
 | Linux OCI | amd64 | basic | Native ZIP plus selected Ubuntu runtime libraries | CI smoke, no production release |
-| Windows WSL2 | `x86_64` | Linux binary (`raqm` when `libfribidi.so.0` installed, else `basic`) | Linux binary | **External blocker — requires live WSL2 host run** (GitHub-hosted `windows-2025` runners and non-elevated local Windows hosts without WSL2 installed cannot run real WSL2; installer WSL2 edge cases and `/mnt/<drive>` warnings are implemented and unit-tested, but live WSL2 install/lock/render/upgrade/rollback/uninstall must be executed on a WSL2-enabled Windows machine before claiming WSL2 qualification) |
+| Windows WSL2 | `x86_64` | Linux binary (`raqm` when `libfribidi.so.0` installed, else `basic`) | Linux binary | **Live WSL2 qualification pending**. A shell test checks the mounted-drive warning. Install, lock, render, upgrade, rollback and uninstall still require a WSL2 host. |
 
 ## Backward Compatibility Guarantees
 

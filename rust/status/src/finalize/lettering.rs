@@ -684,3 +684,30 @@ fn draw_text(
     }
     Ok(())
 }
+
+#[test]
+fn fallback_sfx_with_spaces_and_unsupported_shaping() {
+    let fonts = Fonts::new().unwrap();
+    for text in ["ДА ДА", "Α Β"] {
+        let tokens = fonts.tokens(text, BOLD, false);
+        let (size, layout) = fit(
+            &fonts,
+            &tokens,
+            "sfx",
+            Rect {
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 400,
+            },
+        )
+        .unwrap();
+        let mut canvas = RgbImage::from_pixel(800, 400, image::Rgb([255; 3]));
+        draw_text(&mut canvas, &fonts, &layout, size, 400., 100., "sfx").unwrap();
+        assert!(canvas.pixels().any(|pixel| pixel[0] < 128));
+    }
+    let err = fonts
+        .preflight(&[serde_json::json!({"id":"line","kind":"dialogue","content":"مرحبا"})])
+        .unwrap_err();
+    assert_eq!(err.code(), "CS-FONT-001");
+}

@@ -949,7 +949,7 @@ bidirectional or reordering script is fine and carry the claim past the export g
 Script names, block ranges, and shaping classification come from
 `comic-sol skill font-coverage`, whose `main()` prints the coverage inventory. A script is
 admitted only when advance-only placement renders it faithfully; see
-`docs/typography.md` for the supported set, the selected extension fonts, and the
+[archived typography guide](https://github.com/wenn-id/comicsol/blob/62fbec6d242e6aca2f2fab8a74450ad79a38e8c0/docs/typography.md) for the supported set, the selected extension fonts, and the
 fallback order.
 
 ## Generated project paths

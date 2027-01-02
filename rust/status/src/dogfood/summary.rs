@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -462,23 +463,47 @@ pub(crate) fn render_markdown(summary: &Value) -> Result<String> {
     Ok(lines.join("\n") + "\n")
 }
 
-fn read_existing_external(path: &Path) -> Result<Option<Vec<u8>>> {
-    let (parent, leaf) = project_fs::external_target_absolute(path, None, false)
-        .map_err(|_| Error::dogfood("dogfood summary output cannot be written safely"))?;
-    let leaf = Path::new(&leaf);
-    match project_fs::metadata(&parent, leaf) {
-        Ok(Some(meta)) if meta.is_file() => {
-            let bytes = init::read_file(path, contract::MAX_JSON_BYTES)
-                .map_err(|_| Error::dogfood("dogfood summary output cannot be written safely"))?;
-            Ok(Some(bytes))
+struct Output {
+    parent: File,
+    name: PathBuf,
+    previous: Option<Vec<u8>>,
+}
+
+impl Output {
+    fn open(path: &Path) -> Result<Self> {
+        let (parent, name) = project_fs::external_target_absolute(path, None, true)?;
+        let name = PathBuf::from(name);
+        let previous = if let Some(meta) = project_fs::metadata(&parent, &name)? {
+            if !meta.is_file() {
+                return Err(Error::dogfood("output must be a regular file"));
+            }
+            let mut bytes = Vec::new();
+            project_fs::open_file(&parent, &name, false, false)?
+                .take(contract::MAX_JSON_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() > contract::MAX_JSON_BYTES {
+                return Err(Error::limit("summary backup size"));
+            }
+            Some(bytes)
+        } else {
+            None
+        };
+        Ok(Self {
+            parent,
+            name,
+            previous,
+        })
+    }
+    fn write(&self, data: &[u8]) -> Result<()> {
+        project_fs::atomic_write(&self.parent, &self.name, data)
+    }
+    fn restore(&self) -> Result<()> {
+        if let Some(bytes) = &self.previous {
+            return self.write(bytes);
         }
-        Ok(Some(_)) => Err(Error::dogfood(
-            "dogfood summary output cannot be written safely",
-        )),
-        Ok(None) => Ok(None),
-        Err(_) => Err(Error::dogfood(
-            "dogfood summary output cannot be written safely",
-        )),
+        project_fs::remove_file(&self.parent, &self.name)?;
+        project_fs::sync_directory(&self.parent)?;
+        Ok(())
     }
 }
 
@@ -491,53 +516,26 @@ pub(crate) fn write_summary(
         .map_err(|_| Error::dogfood("dogfood summary output cannot be written safely"))?;
     let md_path = std::path::absolute(init::expand(markdown_output))
         .map_err(|_| Error::dogfood("dogfood summary output cannot be written safely"))?;
-    let norm = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    if norm(&json_path) == norm(&md_path) {
+    let summary = aggregate(report_paths)?;
+    let json_bytes = manifest::canonical(&summary);
+    let md_bytes = render_markdown(&summary)?.into_bytes();
+    let unsafe_output = |_| Error::dogfood("dogfood summary output cannot be written safely");
+    let json = Output::open(&json_path).map_err(unsafe_output)?;
+    let md = Output::open(&md_path).map_err(unsafe_output)?;
+    if project_fs::same_directory(&json.parent, &md.parent)?
+        && (json.name == md.name
+            || (cfg!(any(windows, target_os = "macos"))
+                && json.name.to_string_lossy().to_lowercase()
+                    == md.name.to_string_lossy().to_lowercase()))
+    {
         return Err(Error::dogfood(
             "JSON and Markdown outputs must be different files",
         ));
     }
-    let summary = aggregate(report_paths)?;
-    let json_bytes = manifest::canonical(&summary);
-    let md_bytes = render_markdown(&summary)?.into_bytes();
-
-    if let Some(parent) = json_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|_| Error::dogfood("dogfood summary output cannot be written safely"))?;
-    }
-    if let Some(parent) = md_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|_| Error::dogfood("dogfood summary output cannot be written safely"))?;
-    }
-    let orig_json = read_existing_external(&json_path)?;
-    let orig_md = read_existing_external(&md_path)?;
-
-    let write_pair = |path: &Path, data: &[u8]| -> Result<()> {
-        let (parent, leaf) = project_fs::external_target_absolute(path, None, false)
-            .map_err(|_| Error::dogfood("dogfood summary output cannot be written safely"))?;
-        project_fs::atomic_write(&parent, Path::new(&leaf), data)
-            .map_err(|_| Error::dogfood("dogfood summary output cannot be written safely"))
-    };
-    let restore = |path: &Path, orig: Option<Vec<u8>>| {
-        if let Ok((parent, leaf)) = project_fs::external_target_absolute(path, None, false) {
-            let leaf = Path::new(&leaf);
-            if let Some(data) = orig {
-                let _ = project_fs::atomic_write(&parent, leaf, &data);
-            } else {
-                let _ = project_fs::remove_file(&parent, leaf);
-                let _ = project_fs::sync_directory(&parent);
-            }
-        }
-    };
-
-    if let Err(err) = write_pair(&json_path, &json_bytes) {
-        restore(&json_path, orig_json);
-        return Err(err);
-    }
-    if let Err(err) = write_pair(&md_path, &md_bytes) {
-        restore(&md_path, orig_md);
-        restore(&json_path, orig_json);
-        return Err(err);
+    json.write(&json_bytes).map_err(unsafe_output)?;
+    if let Err(error) = md.write(&md_bytes) {
+        json.restore().map_err(unsafe_output)?;
+        return Err(unsafe_output(error));
     }
     Ok(summary)
 }

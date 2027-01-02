@@ -22,3 +22,20 @@ done
 printf 'Command::new("%s%s")\n' py thon3 > build.rs
 git add build.rs
 if bash "$gate" >/dev/null; then exit 1; fi
+
+for literal in "run('%s%s.exe')" "ok;%s%s3 -V"; do
+    printf "$literal\n" py thon > build.rs
+    git add build.rs
+    if bash "$gate" >/dev/null; then exit 1; fi
+done
+echo 'fn main() {}' > build.rs
+git add build.rs
+touch clean
+zip -q clean.zip clean
+bash "$gate" /bin/true clean.zip
+for leaf in "py""thon.exe" "py""thon312.dll" "lib""python.so"; do
+    touch "$leaf"
+    zip -q bad.zip "$leaf"
+    if bash "$gate" /bin/true bad.zip >/dev/null; then exit 1; fi
+    rm bad.zip
+done

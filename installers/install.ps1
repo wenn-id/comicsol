@@ -43,7 +43,7 @@ function Assert-NoReparsePointAncestors {
 }
 function Encode-MarkerRoot {
     param([string]$Path)
-    $normalized = $Path.Replace('\', '/')
+    $normalized = $Path.Replace('\', '/').ToUpperInvariant()
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($normalized)
     return (($bytes | ForEach-Object { $_.ToString('x2') }) -join '')
 }
@@ -199,11 +199,21 @@ if ($Uninstall) {
         $ActiveVersion = (Get-Content -Raw -LiteralPath $Pointer).Trim()
         $comparison = [System.StringComparison]::OrdinalIgnoreCase
         $ExpectedMarkerRoot = Encode-MarkerRoot -Path $InstallRoot
+        # Earlier markers encoded the original case. Compare decoded paths.
+        $LegacyRoot = ''
+        if ($MarkerLines.Count -eq 3 -and $MarkerLines[2] -match '^(?:[0-9a-fA-F]{2})+$') {
+            $Hex = $MarkerLines[2]
+            $Bytes = for ($i = 0; $i -lt $Hex.Length; $i += 2) {
+                [Convert]::ToByte($Hex.Substring($i, 2), 16)
+            }
+            $LegacyRoot = [Text.Encoding]::UTF8.GetString([byte[]]$Bytes).Replace('/', '\')
+        }
         if ($MarkerLines.Count -ne 3 -or
             $MarkerLines[0] -ne $InstallMarkerMagic -or
             -not $MarkerLines[1] -or
             $MarkerLines[1] -ne $ActiveVersion -or
             (-not $MarkerLines[2].Equals($ExpectedMarkerRoot, $comparison) -and
+             -not $LegacyRoot.Equals($InstallRoot, $comparison) -and
              -not $MarkerLines[2].Equals($InstallRoot, $comparison))) {
             throw "refusing to uninstall: install registration is invalid; reinstall or upgrade this root first"
         }

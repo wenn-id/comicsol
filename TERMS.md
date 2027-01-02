@@ -38,13 +38,26 @@ Comic Sol operates locally with no hosted API, account system, or remote
 storage. Agent hosts, image providers, and MCP clients are separate products
 governed by their own terms and policies.
 
+## Safe use
+
+Review generated work before publication. Follow applicable laws, provider
+safety requirements and the rights of people depicted in the work.
+
 ## Disclaimer
 
 The software and generated outputs are provided "AS IS" and "AS AVAILABLE",
 without warranty of any kind, to the maximum extent permitted by the MIT License
 and applicable law.
 
+## Container use
+
+The OCI image runs the native CLI. Files in mounted directories remain on
+the host after the container exits. Mount only directories the job needs.
+
 ## Contact
+
+GitHub issues are public. Keep credentials, private stories, generated art
+and identifying details out of reports.
 
 For support, open an issue at
 [github.com/wenn-id/comicsol/issues](https://github.com/wenn-id/comicsol/issues).

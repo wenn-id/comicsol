@@ -38,5 +38,5 @@ prompts/panels/*.txt       one editable image prompt per panel
   ears` is checkable against Ada's `visual_fingerprint.invariants`;
   `relay-mast:fog-bleached steel lattice...` is checkable against that scene's
   `continuity_anchor`.
-- **Every panel forbids text.** Lettering is applied downstream by Pillow, so the
+- **Every panel forbids text.** Lettering is applied downstream by the native lettering engine, so the
   generated artwork must contain no balloons, captions, signatures, or watermarks.

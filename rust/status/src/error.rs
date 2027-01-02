@@ -172,8 +172,7 @@ impl Error {
         self.exception == "FileExistsError"
     }
 
-    pub fn human(&self) -> String {
-        let [code, category, message, reason, recovery] = *self.definition;
+    fn safe_detail(&self) -> String {
         let detail = self.detail.as_deref().unwrap_or(self.exception);
         let detail = if detail.contains(['/', '\\']) {
             if self.usage {
@@ -184,7 +183,12 @@ impl Error {
         } else {
             detail
         };
-        let detail = crate::human::escape(detail);
+        crate::human::escape(detail)
+    }
+
+    pub fn human(&self) -> String {
+        let [code, category, message, reason, recovery] = *self.definition;
+        let detail = self.safe_detail();
         format!(
             "ERROR {code} [{category}]: {message}\nDetail: {detail}\nReason: {reason}\nRecovery: {recovery}"
         )
@@ -232,12 +236,12 @@ impl Error {
             self.definition[0],
             "CS-PROJ-002" | "CS-PROJ-003" | "CS-PROJ-004"
         );
-        if let Some(detail) = self.detail {
+        if self.detail.is_some() {
             if !io_error
                 && self.definition != &contract::HANDOFF_ARCHIVE
                 && self.exception != "SkillVerificationError"
             {
-                error["detail"] = json!(detail);
+                error["detail"] = json!(self.safe_detail());
             }
             if !io_error && !self.usage && self.exception != "SkillVerificationError" {
                 error["legacy_category"] = json!("invalid-input");
@@ -267,4 +271,18 @@ impl From<io::Error> for Error {
             ..Self::new(definition, 1, None)
         }
     }
+}
+
+#[test]
+fn payload_hides_paths_and_escapes_controls() {
+    for detail in ["/private/story", "C:\\private\\project"] {
+        assert_eq!(
+            Error::invalid(detail).payload("status")["error"]["detail"],
+            "ValueError"
+        );
+    }
+    assert_eq!(
+        Error::invalid("line\nnext").payload("status")["error"]["detail"],
+        "line\\nnext"
+    );
 }

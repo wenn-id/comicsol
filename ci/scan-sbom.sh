@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+(( $# > 0 )) || { echo "At least one SBOM is required" >&2; exit 2; }
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' \

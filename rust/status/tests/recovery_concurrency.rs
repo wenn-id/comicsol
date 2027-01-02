@@ -316,12 +316,14 @@ fn concurrent_cli_processes_serialize_cleanly_without_corruption() {
     let home = s.0.join("home");
 
     let mut handles = Vec::new();
-    for i in 0..6 {
+    for i in 0..9 {
         let p = p.clone();
         let exe = exe.clone();
         let home = home.clone();
         handles.push(thread::spawn(move || {
-            let args: Vec<&str> = if i % 2 == 0 {
+            let args: Vec<&str> = if i % 3 == 2 {
+                vec!["--json", "skill", "record-stage", &p, "planning"]
+            } else if i % 3 == 0 {
                 vec!["--json", "status", &p]
             } else {
                 vec!["--json", "validate", &p, "--stage", "storyboard"]

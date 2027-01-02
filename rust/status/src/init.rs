@@ -137,6 +137,17 @@ pub fn from_mcp(root: &File, args: &Value) -> Result<Value> {
     let title = args["title"].as_str().ok_or_else(|| {
         Error::mcp_request("title must be a non-empty string of at most 200 characters")
     })?;
+    if args
+        .get("starter")
+        .is_some_and(|v| !v.is_null() && !v.is_string())
+        || args
+            .get("request_settings")
+            .is_some_and(|v| !v.is_null() && !v.is_object())
+    {
+        return Err(Error::mcp_request(
+            "starter must be a string and request_settings must be an object",
+        ));
+    }
     let input = if let Some(starter) = args["starter"].as_str() {
         if !starter_names().any(|name| name == starter) {
             return Err(Error::mcp_request("starter must be one of"));

@@ -97,6 +97,18 @@ fn validate_cyclonedx(sbom: &Value, root_ref: &str) {
     assert!(!components.is_empty());
     let mut seen_refs = BTreeSet::new();
     for comp in components {
+        if comp["type"] == "library"
+            && comp["version"] != "system"
+            && comp["purl"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("pkg:generic/"))
+        {
+            assert!(
+                comp["cpe"]
+                    .as_str()
+                    .is_some_and(|c| c.starts_with("cpe:2.3:a:") && c.split(':').count() == 13)
+            );
+        }
         let bom_ref = comp["bom-ref"].as_str().expect("component bom-ref");
         assert!(
             seen_refs.insert(bom_ref.to_owned()),
@@ -250,6 +262,15 @@ fn main() {
         {
             continue;
         }
+        let product = match *prefix {
+            "FREETYPE" => "freetype:freetype",
+            "JPEG" => "libjpeg-turbo:libjpeg-turbo",
+            "PILLOW" => "python:pillow",
+            "ARCHIVE_ZLIB" => "zlib:zlib",
+            "HARFBUZZ" => "harfbuzz_project:harfbuzz",
+            "ZLIB" => "zlib-ng:zlib-ng",
+            _ => unreachable!("missing native component identifier"),
+        };
         let sha = codecs
             .lines()
             .find_map(|line| line.strip_prefix(&format!("set({prefix}_SHA ")))
@@ -267,6 +288,7 @@ fn main() {
             "scope": "required",
             "name": name,
             "version": v,
+            "cpe":format!("cpe:2.3:a:{product}:{v}:*:*:*:*:*:*:*"),
             "purl": purl,
             "licenses": licenses,
             "hashes": [{"alg": "SHA-256", "content": sha}],
@@ -283,6 +305,7 @@ fn main() {
             "type": "library",
             "scope": "required",
             "name": "raqm",
+            "cpe":"cpe:2.3:a:raqm_project:raqm:0.11.0:*:*:*:*:*:*:*",
             "version": "0.11.0",
             "purl": "pkg:generic/raqm@0.11.0",
             "licenses": [{"license": {"id": "MIT"}}],
@@ -293,6 +316,7 @@ fn main() {
             "type": "library",
             "scope": "required",
             "name": "pillow-fribidi-shim",
+            "cpe":"cpe:2.3:a:python:pillow:13.0.0:*:*:*:*:*:*:*",
             "version": "13.0.0",
             "purl": "pkg:generic/pillow-fribidi-shim@13.0.0",
             "licenses": [{"license": {"id": "MIT-CMU"}}],

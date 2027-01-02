@@ -1,0 +1,23 @@
+# Local credentials
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+*.p12
+# Native build and qualification outputs
+target/
+/candidate/
+/repeat/
+/release-out/
+/release-repeat/
+/sunlight-replay/
+/.blood-tools/
+/workflow/.blood/
+/dist/
+/build/
+*.pdb
+*.obj
+*.o
+.DS_Store

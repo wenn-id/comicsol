@@ -335,6 +335,26 @@ fn native_page_qa_publish_deterministic_failures_and_v20_migration() {
         "fail"
     );
 
+    assert_eq!(
+        find(&ctx_fail["deterministic_checks"], "bubble-tail-geometry")["result"],
+        "fail"
+    );
+    let mut extreme: Value = serde_json::from_slice(&orig_letter).unwrap();
+    extreme["items"][0]["box"]["x"] = json!(i64::MAX);
+    save_json(&letter_path, &extreme);
+    let ctx = s.ok(&["skill", "page-quality", p, "--context", "--page", "1"]);
+    assert_eq!(
+        find(&ctx["deterministic_checks"], "clipped-text")["result"],
+        "fail"
+    );
+    let mut mismatch: Value = serde_json::from_slice(&orig_letter).unwrap();
+    mismatch["items"][0]["tail"]["tip"] = json!([0, 0]);
+    save_json(&letter_path, &mismatch);
+    let ctx = s.ok(&["skill", "page-quality", p, "--context", "--page", "1"]);
+    assert_eq!(
+        find(&ctx["deterministic_checks"], "bubble-tail-geometry")["result"],
+        "fail"
+    );
     // 5b. Balloon crowding (>30% coverage) -> warning (not error).
     let mut crowd: Value = serde_json::from_slice(&orig_letter).unwrap();
     let norm = read(dir.join("panels/p01-01/normalization.json"));
@@ -351,6 +371,13 @@ fn native_page_qa_publish_deterministic_failures_and_v20_migration() {
     assert_eq!(crowd_check["result"], "warning");
     assert_eq!(crowd_check["severity"], "warning");
 
+    crowd["items"][0]["box"] = json!({"x":0,"y":0,"width":pw,"height":ph});
+    save_json(&letter_path, &crowd);
+    let ctx = s.ok(&["skill", "page-quality", p, "--context", "--page", "1"]);
+    assert_eq!(
+        find(&ctx["deterministic_checks"], "balloon-subject-obstruction")["result"],
+        "fail"
+    );
     // 5c. Text overlap (two identical boxes) -> text-overlap fail.
     let mut overlap: Value = serde_json::from_slice(&orig_letter).unwrap();
     if let Some(items) = overlap["items"].as_array_mut() {

@@ -6,6 +6,7 @@
 #include <stdlib.h>
 
 #include <jpeglib.h>
+#include <jerror.h>
 #include <zlib.h>
 
 #include "buffer.h"
@@ -71,7 +72,9 @@ static void fail_jpeg(j_common_ptr jpeg) {
 }
 
 static void quiet_jpeg(j_common_ptr jpeg) {
-    (void)jpeg;
+    if (jpeg->err->msg_code == JWRN_JPEG_EOF) {
+        fail_jpeg(jpeg);
+    }
 }
 
 static void jpeg_errors(j_common_ptr jpeg, JpegError *error) {
@@ -156,7 +159,10 @@ int cs_jpeg_decode(const unsigned char *data, size_t len, unsigned width, unsign
     }
     int cmyk = job->jpeg.jpeg_color_space == JCS_CMYK || job->jpeg.jpeg_color_space == JCS_YCCK;
     job->jpeg.out_color_space = cmyk ? JCS_CMYK : JCS_RGB;
-    jpeg_start_decompress(&job->jpeg);
+    if (!jpeg_start_decompress(&job->jpeg) || job->jpeg.output_width != width
+        || job->jpeg.output_height != height || job->jpeg.output_components != (cmyk ? 4 : 3)) {
+        longjmp(error.recovery, 1);
+    }
     size_t stride = (size_t)width * 3;
     job->buffer = malloc(stride * height);
     if (!job->buffer) {

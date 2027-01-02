@@ -560,3 +560,19 @@ pub fn repair_error(results: &Value) -> Option<&Value> {
         .or_else(|| failures.into_iter().next())
         .map(|result| &result["error"])
 }
+
+#[test]
+fn rollback_failure_takes_priority() {
+    let client = Client {
+        name: "codex",
+        path: None,
+    };
+    let mut failure = Failure::new("restore failed", true);
+    failure.restored = Some(false);
+    let op = Operation::Repair { dry_run: false };
+    let results = json!([
+        client.failure(op, Failure::new("invalid", true), None),
+        client.failure(op, failure, None)
+    ]);
+    assert_eq!(repair_error(&results).unwrap()["code"], "CS-INSTALL-003");
+}

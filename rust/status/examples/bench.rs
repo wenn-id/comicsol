@@ -80,18 +80,22 @@ fn bench_render(exe: &Path, root: &Path) -> Value {
 }
 
 fn main() {
+    let local = |path: &Path| {
+        if cfg!(windows) {
+            std::path::absolute(path).unwrap()
+        } else {
+            path.canonicalize().unwrap()
+        }
+    };
     let binaries: Vec<_> = env::args_os()
         .skip(1)
-        .map(|p| Path::new(&p).canonicalize().unwrap())
+        .map(|p| local(Path::new(&p)))
         .collect();
     assert!(
         (1..=2).contains(&binaries.len()),
         "pass a candidate CLI and optionally a reference CLI"
     );
-    let root = env::temp_dir()
-        .canonicalize()
-        .unwrap()
-        .join(format!("comic-sol-bench-{}", std::process::id()));
+    let root = local(&env::temp_dir()).join(format!("comic-sol-bench-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let mut samples = vec![vec![Vec::new(); 4]; binaries.len()];
     for iteration in 0..12 {

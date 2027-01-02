@@ -158,6 +158,13 @@ fn error_taxonomy_normalization_modes_and_doctor_shaping() {
     // 5. Font coverage inventory succeeds.
     let cov = s.ok(&["skill", "font-coverage"]);
     assert!(cov.is_object());
+    assert_eq!(cov["kind"], "font-coverage-inventory");
+    assert_eq!(
+        cov["summary"]["bundled_target_scripts"],
+        json!(["latin", "greek", "cyrillic"])
+    );
+    assert!(cov["summary"]["covered_codepoints"].as_u64().unwrap() > 100);
+    assert!(!cov["fonts"].as_object().unwrap().is_empty());
 }
 
 #[test]
@@ -237,6 +244,36 @@ fn dogfood_report_validation_and_offline_summary_aggregation() {
         let validated = s.ok(&["dogfood", "validate", out_file.to_str().unwrap()]);
         assert_eq!(validated["consent"]["share_report"], true);
         report_paths.push(out_file);
+        if idx == 0 {
+            fs::File::create(dir.join("logs/events.jsonl"))
+                .unwrap()
+                .set_len(8 * 1024 * 1024 + 1)
+                .unwrap();
+            let error = s.invoke(
+                &[
+                    "dogfood",
+                    "preview",
+                    "--setup-minutes",
+                    setup_m,
+                    "--first-project-minutes",
+                    first_m,
+                    "--pdf-minutes",
+                    pdf_m,
+                    "--manual-intervention",
+                    "no",
+                    "--would-use-again",
+                    "yes",
+                    "--cohort-alias",
+                    alias,
+                    "--friction",
+                    friction,
+                    p,
+                ],
+                None,
+                false,
+            );
+            assert_eq!(error["error"]["code"], "CS-SEC-002");
+        }
     }
 
     // Aggregate all 3 consented reports via `comic-sol dogfood summary`.

@@ -4,6 +4,8 @@ on:
     branches: ['main', 'native/rust-blood']
   pull_request:
     branches: ['main', 'native/rust-blood']
+  schedule:
+    - cron: '23 4 * * 1'
   workflow_dispatch:
 concurrency:
   group: native-${{ github.event_name }}-${{ github.ref }}
@@ -98,6 +100,7 @@ jobs:
         run: |
           set -euo pipefail
           bash ci/test-native-only.sh
+          bash ci/test-installer.sh
           bash ci/native-only.sh candidate/unpacked/comic-sol/comic-sol candidate/*.zip
           git fetch --no-tags --depth=1 origin 62fbec6d242e6aca2f2fab8a74450ad79a38e8c0
           cd rust/status
@@ -133,7 +136,21 @@ jobs:
           cargo +1.101.0 fetch --locked
           cargo +1.101.0 audit --deny yanked
   scan:
-    name: CodeQL
+    name: CodeQL (${{ matrix.languages }})
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - languages: actions, rust
+            mode: none
+            minimum: 2
+          - languages: c-cpp
+            mode: manual
+            minimum: 1
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -150,24 +167,33 @@ jobs:
           curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' -o blood.tgz https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz
           echo '48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6  blood.tgz' | sha256sum -c
           tar xzf blood.tgz
-          echo "$PWD" >> "$GITHUB_PATH"
+          blood_bin=$(find "$PWD" -name blood -type f -print -quit)
+          test -x "$blood_bin"
+          dirname "$blood_bin" >> "$GITHUB_PATH"
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
         with:
-          languages: actions, c-cpp, rust
-          build-mode: none
+          languages: ${{ matrix.languages }}
+          build-mode: ${{ matrix.mode }}
+      - name: Trace native codec compilation
+        if: matrix.mode == 'manual'
+        working-directory: rust/status
+        run: cargo build --release --locked --bin comic-sol
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
         with:
-          upload: never
+          upload: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'always' || 'never' }}
           output: sarif
-      - name: Gate on unsuppressed findings without publishing source locations
+      - name: Report unsuppressed findings
         shell: bash
+        env:
+          MINIMUM: ${{ matrix.minimum }}
         run: |
           set -euo pipefail
-          find sarif -name '*.sarif' -print0 | xargs -0 jq -s -e '
+          find sarif -name '*.sarif' -print0 | xargs -0 jq -s -e --argjson minimum "$MINIMUM" '
             [.[].runs[]] as $runs |
             [$runs[].results[]? | select((.suppressions // []) | length == 0)] as $findings |
-            {analyses: ($runs|length), findings: ($findings|length)} | debug |
-            (.analyses >= 3 and .findings == 0)'
+            ($findings[] | {ruleId, message: .message.text, uri: .locations[0].physicalLocation.artifactLocation.uri, line: .locations[0].physicalLocation.region.startLine} | debug | empty),
+            ({analyses: ($runs|length), findings: ($findings|length)} | debug |
+            (.analyses >= $minimum and .findings == 0))'
   sbom:
     name: Scan platform SBOMs
     needs: qualify

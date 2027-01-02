@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashSet};
-use std::io::{self, Read};
 
 use serde_json::{Value, json};
 
@@ -11,9 +10,7 @@ use crate::project_fs::LockedProject;
 use crate::validation::character::{PACK, REFERENCE_PLAN, TRAITS, pack_issues};
 use crate::validation::{bytes_hash, items, panels, python_whitespace};
 
-const MAX_ASSESSMENT_BYTES: usize = 256 * 1024;
-
-pub(super) fn run(locked: &LockedProject, args: &Arguments) -> Result<Value> {
+pub(super) fn run(locked: &LockedProject, args: &Arguments, input: Option<Value>) -> Result<Value> {
     one_action(args, &["context", "record"])?;
     let id = panel_id(required(
         args,
@@ -24,34 +21,13 @@ pub(super) fn run(locked: &LockedProject, args: &Arguments) -> Result<Value> {
         },
     )?)?;
     let root = locked.root();
-    let pack = document(root, PACK)?;
-    let bible = document(root, "plan/character-bible.json")?;
-    let plan = document(root, REFERENCE_PLAN)?;
-    let board = document(root, BOARD)?;
-    let (issues, valid) = pack_issues(root, &pack, &bible, false);
-    if !valid {
-        return Err(Error::invalid(format!(
-            "identity pack does not match the character bible: {}",
-            issues.into_iter().next().unwrap_or_default()
-        )));
-    }
-    let context = context(&pack, &bible, &plan, &board, id)?;
+    let context = context_locked(root, id)?;
     if args.has("context") {
         return Ok(context);
     }
     let method = required(args, "method")?;
     let reviewer = required(args, "reviewer")?;
-    let mut input = Vec::new();
-    io::stdin()
-        .lock()
-        .take(MAX_ASSESSMENT_BYTES as u64 + 1)
-        .read_to_end(&mut input)?;
-    if input.len() > MAX_ASSESSMENT_BYTES {
-        return Err(Error::invalid("assessment input exceeds 256 KiB"));
-    }
-    let text = std::str::from_utf8(&input)
-        .map_err(|_| Error::invalid("assessment input is not valid UTF-8"))?;
-    let assessments = manifest::parse_document(text, "assessment input")?;
+    let assessments = input.ok_or_else(|| Error::invalid("missing assessments"))?;
     let check = build_check(&context, &assessments, method, reviewer)?;
     let relative = format!("qa/panels/{id}.json");
     let mut record = document(root, &relative)?;
@@ -311,6 +287,13 @@ fn apply(record: &mut Value, check: Value) -> Result<()> {
     } else {
         "accept"
     };
+    let warnings = review_warnings(checks);
+    record["decision"] = decision.into();
+    record["unresolved_warnings"] = json!(warnings);
+    Ok(())
+}
+
+pub(crate) fn review_warnings(checks: &[Value]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut warnings = Vec::new();
     for item in checks {
@@ -331,7 +314,5 @@ fn apply(record: &mut Value, check: Value) -> Result<()> {
             warnings.push(evidence.to_owned());
         }
     }
-    record["decision"] = decision.into();
-    record["unresolved_warnings"] = json!(warnings);
-    Ok(())
+    warnings
 }

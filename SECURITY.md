@@ -59,17 +59,20 @@ provider's privacy and retention policy applies.
 Everything a caller can place inside a project root is untrusted, so the native
 engine enforces pre-read byte ceilings and structural limits before parsing or
 decoding (`rust/status/src/contract.rs`, `manifest.rs`, `finalize/raster.rs`,
-`finalize/native.rs`, `recovery.rs`). Every limit violation fails closed with
-the structured error `CS-SEC-002`:
+`finalize/native.rs`, `recovery.rs`). Input limits use `CS-SEC-002` where applicable. Image and archive operations
+also report format-specific errors.
 
 - Project JSON documents: at most 2 MiB UTF-8, 64 nesting levels, 4,096 entries
   per object/array, and 65,536 characters per string or numeric token.
-- Append-only `logs/events.jsonl`: capped at 8 MiB on read.
+- The report renderer reads up to 8 MiB of `logs/events.jsonl`. It omits event
+  history when the log exceeds that limit. Dogfood reports reject larger logs.
+  Journaled appends use the separate
+  128 MiB backup limit.
 - Rasters: checked against a 128 MiB encoded-byte ceiling via file metadata
   before reading, plus explicit dimension (`<= 32,768` per axis) and decoded
   pixel (`MAX_DECODED_PIXELS`) bounds in both Rust and C FFI (`codecs.c`,
   `font.c`, `masks.c`).
-- PDF verification streaming: verifies PDF headers, `%EOF` trailer, and page
+- PDF verification streaming: verifies PDF headers, `%%EOF` trailer, and page
   markers in O(1) memory chunks up to 1 GiB without loading full PDFs into RAM.
 - Transaction journals: capped at 64 MiB document size, 16 Mi-character strings,
   and 65,536 entries, enforced on both write and recovery.
@@ -80,8 +83,9 @@ A project directory on disk is trusted local state for journal integrity. Native
 Rust recovery (`rust/status/src/recovery.rs` and `recovery/publish.rs`) enforces
 full guarded recovery:
 
-- Journals are recovered **newest-first** under `ProjectLock`. Only `applying`
-  (or legacy `publishing`) journals trigger rollback; `staging`, `rolled_back`,
+- Journals are recovered **newest-first** under `ProjectLock`. Only `publishing`
+  journals trigger rollback. Unknown phases such as `applying` are quarantined.
+  Journals marked `staging`, `rolled_back`,
   and `committed` journals are cleaned up without undo.
 - For replacement entries, `recovery/publish.rs` records SHA-256 digests of both
   backup and staged payloads. Recovery verifies that target files have not been

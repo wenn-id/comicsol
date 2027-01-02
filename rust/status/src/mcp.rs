@@ -17,7 +17,6 @@ static SURFACE: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("mcp-contract.json")).expect("MCP tool contract")
 });
 const MAX_FILES: usize = 100_000;
-const MAX_DEPTH: usize = 128;
 
 fn open_session(path: &Path) -> Result<Session> {
     if !path.is_absolute() {
@@ -42,11 +41,17 @@ pub fn serve(path: &Path) -> Result<()> {
     loop {
         frame.clear();
         if (&mut input)
-            .take(max as u64 + 1)
+            .take(max as u64 + 2)
             .read_until(b'\n', &mut frame)?
             == 0
         {
             return Ok(());
+        }
+        if frame.ends_with(b"\n") {
+            frame.pop();
+            if frame.ends_with(b"\r") {
+                frame.pop();
+            }
         }
         let oversized = frame.len() > max;
         let message = (!oversized)
@@ -84,7 +89,7 @@ impl Session {
                 && !id
                     .as_number()
                     .is_some_and(|number| number.is_i64() || number.is_u64())
-            || !id.is_number() && !id.is_string() && !id.is_null()
+            || request.get("id").is_some() && !id.is_number() && !id.is_string()
         {
             return Some(protocol_error(&Value::Null, -32600, "Invalid Request"));
         }
@@ -357,7 +362,7 @@ impl Session {
             .ok_or_else(uninitialized)?;
         let project = project_fs::open_dir(&self.root, leaf)?;
         let mut budget = MAX_FILES;
-        scan_links(&project, &mut budget, 0)?;
+        project_fs::scan_no_symlinks(&project, &mut budget, 0)?;
         if !project_fs::metadata(&project, Path::new("project.json"))?
             .is_some_and(|meta| meta.is_file())
         {
@@ -365,34 +370,6 @@ impl Session {
         }
         Ok(project)
     }
-}
-
-fn scan_links(root: &File, budget: &mut usize, depth: usize) -> Result<()> {
-    if depth > MAX_DEPTH {
-        return Err(Error::limit("the maximum project path depth"));
-    }
-    let names = project_fs::names_bounded(root, *budget).map_err(|error| {
-        if error.kind() == io::ErrorKind::InvalidData {
-            Error::limit("the project entry count limit")
-        } else {
-            error.into()
-        }
-    })?;
-    *budget -= names.len();
-    for name in names {
-        let leaf = Path::new(&name);
-        let metadata = project_fs::metadata(root, leaf).map_err(|error| {
-            if error.code() == "CS-SEC-001" {
-                Error::boundary("security-error: project contains a symlink")
-            } else {
-                error
-            }
-        })?;
-        if metadata.is_some_and(|meta| meta.is_dir()) {
-            scan_links(&project_fs::open_dir(root, leaf)?, budget, depth + 1)?;
-        }
-    }
-    Ok(())
 }
 
 fn narrative<'a>(value: &'a Value, field: &str, limit: usize) -> Result<&'a str> {
@@ -469,14 +446,23 @@ impl StudioEngine {
     /// Success contains structuredContent. Invalid input and engine errors are
     /// returned as tool errors. Raw paths and provider credentials are not needed.
     pub fn call(&self, input: &[u8]) -> std::result::Result<Value, Value> {
+        let invalid = || tool_error("Invalid Studio request");
+        let limit = || tool_error("CS-SEC-002: Studio request exceeds the input limit");
         if input.len() > contract::MAX_JSON_BYTES {
-            return Err(tool_error("Studio request exceeds the input limit"));
+            return Err(limit());
         }
-        let value = std::str::from_utf8(input)
-            .ok()
-            .and_then(|s| manifest::parse_document(s, "Studio request").ok())
-            .filter(|v| v.is_object() && v["name"].is_string() && v["arguments"].is_object())
-            .ok_or_else(|| tool_error("Invalid Studio request"))?;
+        let text = std::str::from_utf8(input).map_err(|_| invalid())?;
+        let value = Some(
+            manifest::parse_document(text, "Studio request").map_err(|e| {
+                if e.code() == "CS-SEC-002" {
+                    limit()
+                } else {
+                    invalid()
+                }
+            })?,
+        )
+        .filter(|v| v.is_object() && v["name"].is_string() && v["arguments"].is_object())
+        .ok_or_else(|| tool_error("Invalid Studio request"))?;
         let result = self.0.call(&value);
         if result["isError"] == false {
             Ok(result["structuredContent"].clone())

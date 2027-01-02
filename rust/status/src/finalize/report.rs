@@ -1,9 +1,7 @@
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::sync::LazyLock;
 
-use regex::bytes::Regex;
 use serde_json::Value;
 
 use super::{
@@ -438,8 +436,6 @@ fn warnings(project: &Value, records: &[Value]) -> String {
 }
 
 fn integrity(root: &File, project: &Value, records: &[Value]) -> Result<String> {
-    static PDF_PAGES: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"/Type\s*/Page\b").expect("PDF page marker"));
     let artifacts = &project["artifacts"];
     let mut lines = Vec::new();
     if let Some(artifacts) = artifacts.as_object() {
@@ -507,7 +503,7 @@ fn integrity(root: &File, project: &Value, records: &[Value]) -> Result<String> 
         || format!("exports/{}.pdf", field(project, "project_id", "")),
         str::to_owned,
     );
-    let readable = pdf_is_readable(root, &pdf, pages.len(), &PDF_PAGES);
+    let readable = pdf_is_readable(root, &pdf, pages.len());
     lines.push(format!(
         "- `{pdf}` — PDF readable: {}; pages: {}",
         yes(readable),
@@ -516,7 +512,7 @@ fn integrity(root: &File, project: &Value, records: &[Value]) -> Result<String> 
     Ok(lines.join("\n"))
 }
 
-fn pdf_is_readable(root: &File, path: &str, expected_pages: usize, marker: &Regex) -> bool {
+fn pdf_is_readable(root: &File, path: &str, expected_pages: usize) -> bool {
     const MAX_PDF_SCAN: u64 = 1024 * 1024 * 1024;
     let Ok(Some((parent, name))) = crate::validation::artifact(root, path) else {
         return false;
@@ -545,36 +541,49 @@ fn pdf_is_readable(root: &File, path: &str, expected_pages: usize, marker: &Rege
     if file.seek(SeekFrom::Start(0)).is_err() {
         return false;
     }
-    // Stream 256 KiB chunks with 32-byte overlap so large PDFs (>128 MiB) verify in O(1) RAM.
-    let mut count = 0usize;
-    let mut carry = Vec::new();
-    let mut buf = vec![0u8; 256 * 1024];
-    loop {
-        let Ok(n) = file.read(&mut buf) else {
-            return false;
-        };
-        if n == 0 {
-            break;
-        }
-        let prefix = carry.len();
-        carry.extend_from_slice(&buf[..n]);
-        let search_limit = if n < buf.len() {
-            carry.len()
-        } else {
-            carry.len().saturating_sub(32)
-        };
-        for m in marker.find_iter(&carry) {
-            if m.start() < search_limit && (prefix == 0 || m.start() >= prefix.saturating_sub(32)) {
-                count += 1;
+    count_pages(&mut file, len) == Some(expected_pages)
+        && file.metadata().is_ok_and(|m| m.len() == len)
+}
+
+// Match /Type followed by optional PDF whitespace and /Page at a word boundary.
+// Keep only the matched prefix, even across arbitrarily long whitespace runs.
+fn count_pages(mut input: impl Read, mut remaining: u64) -> Option<usize> {
+    let mut buf = vec![0; 256 * 1024];
+    let mut count = 0;
+    let mut matched = 0;
+    const TOKEN: &[u8] = b"/Type/Page";
+    while remaining > 0 {
+        let size = remaining.min(buf.len() as u64) as usize;
+        input.read_exact(&mut buf[..size]).ok()?;
+        remaining -= size as u64;
+        for &byte in &buf[..size] {
+            if matched == TOKEN.len() {
+                count += usize::from(!byte.is_ascii_alphanumeric() && byte != b'_');
+                matched = 0;
+            }
+            if matched == 5 && byte.is_ascii_whitespace() {
+                continue;
+            }
+            if byte == TOKEN[matched] {
+                matched += 1;
+            } else if matched == 6 && byte == b'T' {
+                matched = 2;
+            } else {
+                matched = usize::from(byte == b'/');
             }
         }
-        if search_limit < carry.len() {
-            carry = carry.split_off(search_limit);
-        } else {
-            carry.clear();
-        }
     }
-    count == expected_pages
+    Some(count + usize::from(matched == TOKEN.len()))
+}
+
+#[test]
+fn page_markers_at_chunk_boundaries() {
+    let mut data = vec![b' '; 256 * 1024 - 6];
+    data.extend_from_slice(b"/Type /Page /Type /Pages ");
+    data.resize(512 * 1024 - 11, b' ');
+    data.extend_from_slice(b"/Type /Page");
+    assert_eq!(count_pages(data.as_slice(), data.len() as u64), Some(2));
+    assert_eq!(count_pages(data.as_slice(), data.len() as u64 + 1), None);
 }
 
 fn resume(root: &File) -> String {

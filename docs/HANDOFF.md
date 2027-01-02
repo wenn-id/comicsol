@@ -1,7 +1,6 @@
 # Native migration handoff
 
-Branch native/rust-blood. Last completed implementation and evidence
-checkpoint 51656257f86d27b061a4b7e12a8ad56499f890c2. Current phase is PR qualification. Read the PR for live
+Branch native/rust-blood. Current phase is PR qualification. Read the PR for live
 CI status, candidate SHA and simulated tree, which change on each commit.
 
 Main and verified remote archive legacy/python both point at
@@ -30,7 +29,7 @@ These checks do not establish full legacy coverage.
 
 ## PR 577 checkpoint
 
-Last completed commit 3e46e0b352b6a6985bf98a3d47eace9f13e6b870 restores the
+Commit 3e46e0b352b6a6985bf98a3d47eace9f13e6b870 restored the
 standalone container for CI. Docker socket access is unavailable on this VPS.
 The POSIX installer restored both previous trees after an injected late fault.
 The Studio browser run completed four panels, two pages, PDF download, reload

@@ -296,20 +296,20 @@ fn rectangle_from_value(value: &Value) -> Option<Rect> {
 }
 
 fn rectangle_overlap_area(a: Rect, b: Rect) -> i64 {
-    let [ax, ay, aw, ah] = a;
-    let [bx, by, bw, bh] = b;
+    let [ax, ay, aw, ah] = a.map(i128::from);
+    let [bx, by, bw, bh] = b.map(i128::from);
     let width = (ax + aw).min(bx + bw) - ax.max(bx);
     let height = (ay + ah).min(by + bh) - ay.max(by);
     if width <= 0 || height <= 0 {
         0
     } else {
-        width.saturating_mul(height)
+        (width * height).min(i64::MAX as i128) as i64
     }
 }
 
 fn rectangle_separation(a: Rect, b: Rect) -> f64 {
-    let [ax, ay, aw, ah] = a;
-    let [bx, by, bw, bh] = b;
+    let [ax, ay, aw, ah] = a.map(i128::from);
+    let [bx, by, bw, bh] = b.map(i128::from);
     let horizontal = (bx - (ax + aw)).max(ax - (bx + bw)).max(0) as f64;
     let vertical = (by - (ay + ah)).max(ay - (by + bh)).max(0) as f64;
     horizontal.hypot(vertical)
@@ -366,23 +366,6 @@ fn balloon_outline_deviation(rect: Rect, point: Point) -> f64 {
     (distance - distance / norm).abs()
 }
 
-fn cubic_bezier_points(start: Point, c1: Point, c2: Point, end: Point) -> Vec<Point> {
-    let mut points = Vec::with_capacity(25);
-    for index in 0..25 {
-        let t = index as f64 / 24.0;
-        let inv = 1.0 - t;
-        let inv2 = inv * inv;
-        let inv3 = inv2 * inv;
-        let t2 = t * t;
-        let t3 = t2 * t;
-        points.push([
-            inv3 * start[0] + 3.0 * inv2 * t * c1[0] + 3.0 * inv * t2 * c2[0] + t3 * end[0],
-            inv3 * start[1] + 3.0 * inv2 * t * c1[1] + 3.0 * inv * t2 * c2[1] + t3 * end[1],
-        ]);
-    }
-    points
-}
-
 fn tail_polygon(tail: &Value) -> Option<Vec<Point>> {
     let obj = tail.as_object()?;
     let base = obj.get("base")?.as_array()?;
@@ -402,40 +385,9 @@ fn tail_polygon(tail: &Value) -> Option<Vec<Point>> {
     let c01 = is_geometry_point(&s0[1])?;
     let c10 = is_geometry_point(&s1[0])?;
     let c11 = is_geometry_point(&s1[1])?;
-    let mut poly = cubic_bezier_points(b0, c00, c01, tip);
-    let mut second = cubic_bezier_points(b1, c10, c11, tip);
-    second.reverse();
-    poly.extend(second);
-    Some(poly)
-}
-
-fn polygon_contains_origin(polygon: &[Point]) -> bool {
-    let mut inside = false;
-    let mut prev = *polygon.last().expect("non-empty polygon");
-    for &curr in polygon {
-        if (prev[1] > 0.0) != (curr[1] > 0.0) {
-            let crossing_x = prev[0] + (curr[0] - prev[0]) * (-prev[1] / (curr[1] - prev[1]));
-            if 0.0 < crossing_x {
-                inside = !inside;
-            }
-        }
-        prev = curr;
-    }
-    inside
-}
-
-fn segment_intersects_unit_circle(a: Point, b: Point) -> bool {
-    let dx = b[0] - a[0];
-    let dy = b[1] - a[1];
-    let len_sq = dx * dx + dy * dy;
-    let frac = if len_sq == 0.0 {
-        0.0
-    } else {
-        (-(a[0] * dx + a[1] * dy) / len_sq).clamp(0.0, 1.0)
-    };
-    let nx = a[0] + frac * dx;
-    let ny = a[1] + frac * dy;
-    nx * nx + ny * ny <= 1.0
+    let a = crate::geometry::cubic(b0, [c00, c01], tip);
+    let b = crate::geometry::cubic(b1, [c10, c11], tip);
+    Some(a.into_iter().chain(b.into_iter().rev()).collect())
 }
 
 fn polygon_intersects_ellipse(polygon: &[Point], rect: Rect) -> bool {
@@ -450,153 +402,16 @@ fn polygon_intersects_ellipse(polygon: &[Point], rect: Rect) -> bool {
     let cy = y as f64 + height as f64 / 2.0;
     let rx = (width as f64 / 2.0).max(0.5);
     let ry = (height as f64 / 2.0).max(0.5);
-    let normalized: Vec<Point> = polygon
-        .iter()
-        .map(|&[px, py]| [(px - cx) / rx, (py - cy) / ry])
-        .collect();
-    let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
-    let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
-    for &[px, py] in &normalized {
-        min_x = min_x.min(px);
-        max_x = max_x.max(px);
-        min_y = min_y.min(py);
-        max_y = max_y.max(py);
-    }
-    if max_x < -1.0 || min_x > 1.0 || max_y < -1.0 || min_y > 1.0 {
-        return false;
-    }
-    if normalized.iter().any(|&[px, py]| px * px + py * py <= 1.0) {
-        return true;
-    }
-    if polygon_contains_origin(&normalized) {
-        return true;
-    }
-    let n = normalized.len();
-    for i in 0..n {
-        if segment_intersects_unit_circle(normalized[i], normalized[(i + 1) % n]) {
-            return true;
-        }
-    }
-    false
+    crate::geometry::ellipse_collision(polygon, [cx, cy], [rx, ry])
 }
 
 fn tail_intersects_ellipse(tail: &Value, rect: Rect) -> bool {
     tail_polygon(tail).is_some_and(|poly| polygon_intersects_ellipse(&poly, rect))
 }
 
-fn orientation(a: Point, b: Point, c: Point) -> f64 {
-    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-}
-
-fn orientation_sign(a: Point, b: Point, c: Point) -> i8 {
-    let val = orientation(a, b, c);
-    let scale = 1.0_f64
-        .max(a[0].abs())
-        .max(a[1].abs())
-        .max(b[0].abs())
-        .max(b[1].abs())
-        .max(c[0].abs())
-        .max(c[1].abs());
-    let tol = 1e-9 * scale * 1.0_f64.max((b[0] - a[0]).hypot(b[1] - a[1]));
-    if val > tol {
-        1
-    } else if val < -tol {
-        -1
-    } else {
-        0
-    }
-}
-
-fn point_on_segment(p: Point, start: Point, end: Point) -> bool {
-    let tol = 1e-9
-        * 1.0_f64
-            .max(p[0].abs())
-            .max(p[1].abs())
-            .max(start[0].abs())
-            .max(start[1].abs())
-            .max(end[0].abs())
-            .max(end[1].abs());
-    orientation_sign(start, end, p) == 0
-        && p[0] >= start[0].min(end[0]) - tol
-        && p[0] <= start[0].max(end[0]) + tol
-        && p[1] >= start[1].min(end[1]) - tol
-        && p[1] <= start[1].max(end[1]) + tol
-}
-
-fn segments_intersect(a1: Point, a2: Point, b1: Point, b2: Point) -> bool {
-    let o1 = orientation_sign(a1, a2, b1);
-    let o2 = orientation_sign(a1, a2, b2);
-    let o3 = orientation_sign(b1, b2, a1);
-    let o4 = orientation_sign(b1, b2, a2);
-    if i16::from(o1) * i16::from(o2) < 0 && i16::from(o3) * i16::from(o4) < 0 {
-        return true;
-    }
-    (o1 == 0 && point_on_segment(b1, a1, a2))
-        || (o2 == 0 && point_on_segment(b2, a1, a2))
-        || (o3 == 0 && point_on_segment(a1, b1, b2))
-        || (o4 == 0 && point_on_segment(a2, b1, b2))
-}
-
-fn polygon_contains_point(point: Point, polygon: &[Point]) -> bool {
-    let mut inside = false;
-    let mut prev = *polygon.last().expect("non-empty polygon");
-    for &curr in polygon {
-        if point_on_segment(point, prev, curr) {
-            return true;
-        }
-        if (prev[1] > point[1]) != (curr[1] > point[1]) {
-            let crossing_x =
-                prev[0] + (curr[0] - prev[0]) * (point[1] - prev[1]) / (curr[1] - prev[1]);
-            if crossing_x > point[0] {
-                inside = !inside;
-            }
-        }
-        prev = curr;
-    }
-    inside
-}
-
-fn polygons_intersect(first: &[Point], second: &[Point]) -> bool {
-    if first.len() < 3 || second.len() < 3 {
-        return false;
-    }
-    let bounds = |poly: &[Point]| -> (f64, f64, f64, f64) {
-        let (mut l, mut r, mut t, mut b) = (
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-        );
-        for &[x, y] in poly {
-            l = l.min(x);
-            r = r.max(x);
-            t = t.min(y);
-            b = b.max(y);
-        }
-        (l, r, t, b)
-    };
-    let (fl, fr, ft, fb) = bounds(first);
-    let (sl, sr, st, sb) = bounds(second);
-    if fr < sl || sr < fl || fb < st || sb < ft {
-        return false;
-    }
-    let n1 = first.len();
-    let n2 = second.len();
-    for i in 0..n1 {
-        let a1 = first[i];
-        let a2 = first[(i + 1) % n1];
-        for j in 0..n2 {
-            if segments_intersect(a1, a2, second[j], second[(j + 1) % n2]) {
-                return true;
-            }
-        }
-    }
-    polygon_contains_point(first[0], second) || polygon_contains_point(second[0], first)
-}
-
 fn tail_intersects_tail(first: &Value, second: &Value) -> bool {
     match (tail_polygon(first), tail_polygon(second)) {
-        (Some(p1), Some(p2)) => polygons_intersect(&p1, &p2),
+        (Some(p1), Some(p2)) => crate::geometry::polygon_collision(&p1, &p2),
         _ => false,
     }
 }
@@ -605,9 +420,6 @@ fn tail_geometry_pass(tail: &Value, speaker_anchor: &Value, width: i64, height: 
     let Some(anchor) = is_normalized_point(speaker_anchor) else {
         return false;
     };
-    if !speaker_anchor.is_array() {
-        return false;
-    }
     let Some(attachment) = is_geometry_point(&tail["attachment"]) else {
         return false;
     };
@@ -796,7 +608,7 @@ fn crowding_regions(
     let covered: i64 = boxes
         .iter()
         .map(|(_, rect, _)| rectangle_overlap_area(*rect, panel_rect))
-        .sum();
+        .fold(0, i64::saturating_add);
     let coverage = (covered as f64 / area as f64).min(1.0);
     let required_separation = balloon_separation_minimum(width, height);
     let mut tight = Vec::new();
@@ -918,7 +730,13 @@ fn deterministic_checks(context: &PageContext) -> Vec<Value> {
                 continue;
             };
             let [x, y, w, h] = rect;
-            if x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > pw || y + h > ph {
+            if x < 0
+                || y < 0
+                || w <= 0
+                || h <= 0
+                || x.checked_add(w).is_none_or(|right| right > pw)
+                || y.checked_add(h).is_none_or(|bottom| bottom > ph)
+            {
                 clipped_regions.push(json!({
                     "panel_id": panel_id,
                     "item_id": item_id,

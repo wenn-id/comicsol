@@ -47,7 +47,15 @@ filesystem paths down to allowlisted scalar and category metrics.
 Local artifacts remain until you delete them. Upgrading or uninstalling Comic
 Sol never deletes user projects.
 
+## Container use
+
+The OCI image runs the native CLI. Files in mounted directories remain on
+the host after the container exits. Mount only directories the job needs.
+
 ## Contact
+
+GitHub issues are public. Keep credentials, private stories, generated art
+and identifying details out of reports.
 
 For support or privacy questions, open an issue at
 [github.com/wenn-id/comicsol/issues](https://github.com/wenn-id/comicsol/issues).

@@ -48,8 +48,8 @@ prompts/panels/*.txt       one editable image prompt per panel
   the builder re-derives the layout from the rectangles and rejects a mismatch.
 - **Authored SFX takes the other half of the pipeline.** Panel `p03-03` authors the
   sound effect `TCK`. The image model is asked to draw those exact letters, and
-  that panel's prompt and `negative` list say so. Pillow validates and counts the
-  SFX but draws no pixels for it, so `p03-03` shows no Pillow-rendered text on the
+  that panel's prompt and `negative` list say so. The native engine validates and counts the
+  SFX but draws no pixels for it, so `p03-03` shows no engine-rendered text on the
   composed page. Compare it with the dialogue balloon on `p03-02`.
 - **Text is sized per panel.** The wide `three-horizontal` panels and the 720×1120
   grid panels carry short lines; the full-page and hero panels carry the longer

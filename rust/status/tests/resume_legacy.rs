@@ -244,3 +244,16 @@ fn interrupted_reference_requires_regeneration_without_losing_attempts() {
         assert_eq!(fs::read(dir.join("project.json")).unwrap(), manifest);
     }
 }
+
+#[test]
+fn archived_legacy_manifest_is_read_only_until_migrated() {
+    let s = Sandbox::new("archived-legacy");
+    let bytes = include_bytes!("../../../tests/fixtures/project-schema-1.0/project.json");
+    let file = s.0.join("project.json");
+    fs::write(&file, bytes).unwrap();
+    let p = s.0.to_str().unwrap();
+    assert_eq!(s.ok(&["status", p])["schema_version"], "1.0");
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+    assert_eq!(s.ok(&["skill", "migrate-schema", p])["migrated"], true);
+    assert_eq!(read(file)["schema_version"], "1.1");
+}

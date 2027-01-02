@@ -8,8 +8,9 @@ fn embed_skill() {
     let root = Path::new("../../skills/comic-sol");
     let mut work = vec![root.to_owned()];
     let mut files = Vec::new();
-    println!("cargo:rerun-if-changed={}", root.display());
+
     while let Some(directory) = work.pop() {
+        println!("cargo:rerun-if-changed={}", directory.display());
         for entry in fs::read_dir(directory).expect("canonical Comic Sol Skill") {
             let entry = entry.expect("Skill member");
             let name = entry.file_name();
@@ -146,8 +147,22 @@ fn generate_workflow() {
     println!("cargo:rerun-if-changed=../../workflow/main.blood");
     println!("cargo:rerun-if-changed=../../workflow/package.blood");
     println!("cargo:rerun-if-env-changed=BLOOD");
-    let result = Command::new(env::var_os("BLOOD").unwrap_or_else(|| "blood".into()))
-        .current_dir("../../workflow")
+    let workflow = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("workflow");
+    fs::create_dir_all(&workflow).unwrap();
+    for file in ["main.blood", "package.blood"] {
+        fs::copy(Path::new("../../workflow").join(file), workflow.join(file)).unwrap();
+    }
+    let compiler = env::var_os("BLOOD")
+        .map(|path| {
+            if Path::new(&path).components().count() > 1 {
+                std::path::absolute(path).unwrap()
+            } else {
+                PathBuf::from(path)
+            }
+        })
+        .unwrap_or_else(|| PathBuf::from("blood"));
+    let result = Command::new(compiler)
+        .current_dir(workflow)
         .args(["run", "--offline"])
         .output()
         .expect("install Blood 0.0.26 and Clang 16+");
@@ -178,6 +193,7 @@ fn generate_workflow() {
             "finalize" => Some("finalize"),
             _ => panic!("unknown workflow action"),
         };
+        assert!(!keys.ends_with(','), "trailing comma in invalidation keys");
         let artifacts: Vec<_> = keys.split_terminator(',').collect();
         for key in &artifacts {
             assert!(
@@ -188,6 +204,18 @@ fn generate_workflow() {
         stages.push_str(&format!("Definition {{name:{name:?},rewind:{rewind:?},complete:{complete:?},runner:{runner:?},artifacts:&{artifacts:?}}},\n"));
     }
     assert_eq!(names.len(), 6);
+    assert!(
+        [
+            "planning",
+            "storyboard",
+            "generation",
+            "lettering",
+            "composition",
+            "export"
+        ]
+        .iter()
+        .all(|stage| names.contains(stage))
+    );
     stages.push_str("];\n");
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("resume_stages.rs"),

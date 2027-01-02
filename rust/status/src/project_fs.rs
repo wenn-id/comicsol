@@ -48,6 +48,10 @@ impl LockedProject {
         Ok(Self { root, _lock: lock })
     }
 
+    pub fn recover_strict(&self) -> Result<()> {
+        crate::recovery::recover_strict(&self.root, &self._lock, true)
+    }
+
     pub fn root(&self) -> &File {
         &self.root
     }
@@ -212,32 +216,64 @@ pub fn publish_noreplace(
     .map_err(Into::into);
     #[cfg(windows)]
     {
-        // On Windows hard links provide an exclusive, anchored publication for files.
-        if metadata(from, name)
-            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?
-            .is_some_and(|m| m.is_dir())
-        {
-            return publish_directory_windows(from, name, to, destination);
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        let pin = |dir: &File, path: &Path| -> io::Result<(File, PathBuf)> {
+            if path
+                .components()
+                .any(|c| !matches!(c, Component::Normal(_)))
+            {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            let (parent, leaf) = target(dir, path, false)
+                .map_err(|_| io::ErrorKind::PermissionDenied)?
+                .ok_or(io::ErrorKind::NotFound)?;
+            Ok((parent, PathBuf::from(leaf)))
+        };
+        let (from, name) = pin(from, name)?;
+        let (to, destination) = pin(to, destination)?;
+        let src = windows_child_path(&from, &name)?;
+        let dst = windows_child_path(&to, &destination)?;
+        // The pinned parents deny rename. Without REPLACE_EXISTING the move
+        // either publishes the entry exclusively or leaves the source intact.
+        if unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), 0) } == 0 {
+            return Err(io::Error::last_os_error());
         }
-        cap::hard_link(from, name, to, destination)?;
-        cap::remove_file(from, name)
+        Ok(())
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 
 #[cfg(windows)]
-fn publish_directory_windows(
-    from: &File,
-    name: &Path,
-    to: &File,
-    destination: &Path,
-) -> io::Result<()> {
-    if entry_exists(to, destination)? {
-        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+fn windows_child_path(parent: &File, leaf: &Path) -> io::Result<Vec<u16>> {
+    use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    if leaf.file_name() != Some(leaf.as_os_str()) || invalid_windows_name(&leaf.to_string_lossy()) {
+        return Err(io::ErrorKind::InvalidInput.into());
     }
-    // The platform rename refuses to replace an existing directory.
-    cap::rename(from, name, to, destination)
+    let mut path = vec![0u16; 32768];
+    // The handle and writable buffer remain live for the duration of this call.
+    let n = unsafe {
+        GetFinalPathNameByHandleW(
+            parent.as_raw_handle(),
+            path.as_mut_ptr(),
+            path.len() as u32,
+            0,
+        )
+    } as usize;
+    if n == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if n >= path.len() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    path.truncate(n);
+    if path.last() != Some(&92) {
+        path.push(92);
+    }
+    path.extend(leaf.as_os_str().encode_wide());
+    path.push(0);
+    Ok(path)
 }
 
 // Windows directory traversal handles deny rename. Hold the parent open,
@@ -315,25 +351,38 @@ impl<'a> StagedDirectory<'a> {
             drop(current);
             self.directory = None;
         }
-        exchange(self.parent, &self.name, destination)?;
-        #[cfg(windows)]
-        let current = {
-            reopen_moved(self.parent, destination, new)?;
-            reopen_moved(self.parent, &self.name, old)?
-        };
-        if let Err(error) = self
-            .check_identity(&self.name, &current)
-            .and_then(|()| verify(&current))
-            .and_then(|()| sync_directory(self.parent).map_err(Into::into))
-        {
+        if let Err(error) = exchange(self.parent, &self.name, destination) {
             #[cfg(windows)]
-            drop(current);
-            if let Err(rollback) = exchange(self.parent, &self.name, destination) {
-                self.directory = None;
-                return Err(rollback.into());
+            {
+                self.directory = reopen_moved(self.parent, &self.name, new).ok();
             }
-            return Err(error);
+            return Err(error.into());
         }
+        let verified = (|| -> Result<File> {
+            #[cfg(windows)]
+            let current = {
+                reopen_moved(self.parent, destination, new)?;
+                reopen_moved(self.parent, &self.name, old)?
+            };
+            self.check_identity(&self.name, &current)?;
+            verify(&current)?;
+            sync_directory(self.parent)?;
+            Ok(current)
+        })();
+        let current = match verified {
+            Ok(current) => current,
+            Err(error) => {
+                if let Err(rollback) = exchange(self.parent, &self.name, destination) {
+                    self.directory = None;
+                    return Err(rollback.into());
+                }
+                #[cfg(windows)]
+                {
+                    self.directory = reopen_moved(self.parent, &self.name, new).ok();
+                }
+                return Err(error);
+            }
+        };
         self.directory = Some(current);
         Ok(())
     }
@@ -458,6 +507,31 @@ impl Drop for StagedDirectory<'_> {
     }
 }
 
+pub fn invalid_windows_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_lowercase();
+    name.ends_with([' ', '.'])
+        || name.contains([':', '<', '>', '"', '|', '?', '*'])
+        || name.chars().any(|ch| ch < ' ')
+        || matches!(
+            stem.as_str(),
+            "con" | "prn" | "aux" | "nul" | "conin$" | "conout$"
+        )
+        || stem
+            .strip_prefix("com")
+            .or_else(|| stem.strip_prefix("lpt"))
+            .is_some_and(|suffix| {
+                matches!(
+                    suffix,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+}
+
 pub fn relative_path(value: &str) -> Result<PathBuf> {
     let value = value.replace('\\', "/");
     let bytes = value.as_bytes();
@@ -477,29 +551,7 @@ pub fn relative_path(value: &str) -> Result<PathBuf> {
     #[cfg(windows)]
     for component in path.components() {
         let name = component.as_os_str().to_string_lossy();
-        let stem = name
-            .split('.')
-            .next()
-            .unwrap_or_default()
-            .trim_end()
-            .to_ascii_lowercase();
-        if name.ends_with([' ', '.'])
-            || name.contains([':', '<', '>', '"', '|', '?', '*'])
-            || name.chars().any(|ch| ch < ' ')
-            || matches!(
-                stem.as_str(),
-                "con" | "prn" | "aux" | "nul" | "conin$" | "conout$"
-            )
-            || stem
-                .strip_prefix("com")
-                .or_else(|| stem.strip_prefix("lpt"))
-                .is_some_and(|suffix| {
-                    matches!(
-                        suffix,
-                        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                    )
-                })
-        {
+        if invalid_windows_name(&name) {
             return Err(invalid());
         }
     }
@@ -707,4 +759,33 @@ fn try_lock(file: &File, project: bool) -> io::Result<bool> {
 #[cfg(windows)]
 fn lock_offset(project: bool) -> u32 {
     if project { LOCK_BYTE_OFFSET } else { 0 }
+}
+
+pub const MAX_DEPTH: usize = 128;
+pub fn scan_no_symlinks(root: &File, budget: &mut usize, depth: usize) -> Result<()> {
+    if depth > MAX_DEPTH {
+        return Err(Error::limit("the maximum project path depth"));
+    }
+    let names = names_bounded(root, *budget).map_err(|error| {
+        if error.kind() == io::ErrorKind::InvalidData {
+            Error::limit("the project entry count limit")
+        } else {
+            error.into()
+        }
+    })?;
+    *budget -= names.len();
+    for name in names {
+        let leaf = Path::new(&name);
+        let metadata = metadata(root, leaf).map_err(|error| {
+            if error.code() == "CS-SEC-001" {
+                Error::boundary("security-error: project contains a symlink")
+            } else {
+                error
+            }
+        })?;
+        if metadata.is_some_and(|meta| meta.is_dir()) {
+            scan_no_symlinks(&open_dir(root, leaf)?, budget, depth + 1)?;
+        }
+    }
+    Ok(())
 }

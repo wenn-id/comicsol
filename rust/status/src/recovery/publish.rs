@@ -25,6 +25,23 @@ pub enum Change {
 }
 
 pub fn publish(project: &LockedProject, operation: &str, changes: Vec<Change>) -> Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    for change in &changes {
+        let raw = match change {
+            Change::Replace(path, _) => path.as_str(),
+            Change::Append(path, _) => *path,
+        };
+        let path = project_fs::relative_path(raw)?
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        let normalized = Path::new(&path)
+            .components()
+            .collect::<std::path::PathBuf>();
+        if super::protected(&normalized) || !seen.insert(normalized) {
+            return Err(Error::invalid("duplicate or protected transaction target"));
+        }
+    }
     let root = project.root();
     let path = Path::new(TX_BASE);
     let (logs, name) = project_fs::target(root, path, true)?.expect("parents created");
@@ -62,19 +79,17 @@ pub fn publish(project: &LockedProject, operation: &str, changes: Vec<Change>) -
         write_journal(&tx, operation, "committed", &targets)
     })();
     // Use the same guarded rollback path as the next invocation after a process crash.
-    match recover_one(root, &tx, &id) {
-        Ok(true) => {
+    let cleanup = (|| -> Result<()> {
+        if recover_one(root, &tx, &id)? {
             drop(tx);
             cap::remove_dir(&base, name)?;
             project_fs::sync_directory(&base)?;
         }
-        Ok(false) => {}
-        Err(rollback_error) => {
-            if outcome.is_ok() {
-                return Err(rollback_error);
-            }
-            return Err(rollback_error);
-        }
+        Ok(())
+    })();
+    // A committed journal is authoritative. Recovery can retry its cleanup.
+    if outcome.is_err() {
+        cleanup?;
     }
     outcome
 }
@@ -337,6 +352,31 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn reject_protected_or_repeated_targets_before_staging() {
+        let fixture = Fixture::new();
+        let locked = LockedProject::open(&fixture.0, false).unwrap();
+        for target in [
+            "Logs/Transactions/1/journal.json",
+            ".comic-sol.lock",
+            "PLAN/./story.json",
+        ] {
+            assert!(
+                publish(
+                    &locked,
+                    "invalid",
+                    vec![
+                        Change::Replace("plan/story.json".into(), vec![]),
+                        Change::Replace(target.into(), vec![])
+                    ]
+                )
+                .is_err()
+            );
+        }
+        assert!(!fixture.0.join("logs/transactions").exists());
+        assert!(!fixture.0.join("plan").exists());
     }
 
     #[test]

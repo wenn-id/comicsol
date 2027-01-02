@@ -70,14 +70,46 @@ fn changed_and_unmanaged_skill_files_survive() {
     assert_eq!(fs::read(folder.join("mine.txt")).unwrap(), b"private");
 }
 
-fn link(target: &Path, path: &Path) {
+fn link(target: &Path, path: &Path) -> bool {
     #[cfg(unix)]
-    std::os::unix::fs::symlink(target, path).unwrap();
+    let result = std::os::unix::fs::symlink(target, path);
     #[cfg(windows)]
-    if target.is_dir() {
-        std::os::windows::fs::symlink_dir(target, path).unwrap()
+    let result = if target.is_dir() {
+        std::os::windows::fs::symlink_dir(target, path)
     } else {
-        std::os::windows::fs::symlink_file(target, path).unwrap()
+        std::os::windows::fs::symlink_file(target, path)
+    };
+    #[cfg(windows)]
+    if result
+        .as_ref()
+        .is_err_and(|e| e.raw_os_error() == Some(1314))
+        && std::env::var("COMIC_SOL_REQUIRE_SYMLINK_TESTS").as_deref() != Ok("1")
+    {
+        eprintln!("Windows denied symlink creation (1314)");
+        return false;
+    }
+    result.unwrap();
+    true
+}
+
+#[test]
+fn codex_toml_preserves_unrelated_entries() {
+    let s = Sandbox::new("toml");
+    let path = s.0.join("home/.codex/config.toml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let original = "# retained\n[mcp_servers.other]\ncommand = 'stay'\n";
+    fs::write(&path, original).unwrap();
+    for action in ["setup", "uninstall"] {
+        s.ok(&[
+            action,
+            "--client",
+            "codex",
+            "--output-root",
+            s.0.to_str().unwrap(),
+        ]);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(original));
+        assert_eq!(text.contains("comic-sol"), action == "setup");
     }
 }
 
@@ -88,7 +120,9 @@ fn client_refuses_linked_configuration() {
     fs::write(&external, b"{}").unwrap();
     let config = s.0.join("home/.cursor/mcp.json");
     fs::create_dir(config.parent().unwrap()).unwrap();
-    link(&external, &config);
+    if !link(&external, &config) {
+        return;
+    }
     let result = s.invoke(
         &[
             "repair",
@@ -115,11 +149,15 @@ fn mcp_rejects_links_and_keeps_schema() {
     fs::create_dir(&outside).unwrap();
     let doc = outside.join("project.json");
     fs::write(&doc, b"{}").unwrap();
-    link(&outside, &root.join("escape"));
+    if !link(&outside, &root.join("escape")) {
+        return;
+    }
     let nested = root.join("nested");
     fs::create_dir(&nested).unwrap();
     fs::write(nested.join("project.json"), b"{}").unwrap();
-    link(&doc, &nested.join("late"));
+    if !link(&doc, &nested.join("late")) {
+        return;
+    }
     let mut child = s
         .command()
         .arg("mcp")

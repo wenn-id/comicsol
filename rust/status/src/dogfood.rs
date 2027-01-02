@@ -553,8 +553,16 @@ fn contained_bytes(root: &File, relative: &str) -> Result<Option<Vec<u8>>> {
     };
     let file = project_fs::open_file(&parent, &leaf, false, false)?;
     let mut bytes = Vec::new();
-    file.take(MAX_READ_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_READ_BYTES {
+    let limit = if relative == "logs/events.jsonl" {
+        8 * 1024 * 1024
+    } else {
+        MAX_READ_BYTES
+    };
+    if file.metadata()?.len() > limit {
+        return Err(Error::limit("the artifact size limit"));
+    }
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
         return Err(Error::limit("the artifact size limit"));
     }
     Ok(Some(bytes))
@@ -562,7 +570,13 @@ fn contained_bytes(root: &File, relative: &str) -> Result<Option<Vec<u8>>> {
 
 fn event_counts(root: &File, manifest: &Value) -> Result<Value> {
     let bytes = contained_bytes(root, "logs/events.jsonl")
-        .map_err(|_| Error::dogfood("event evidence cannot be read safely"))?
+        .map_err(|e| {
+            if e.code() == "CS-SEC-002" {
+                e
+            } else {
+                Error::dogfood("event evidence cannot be read safely")
+            }
+        })?
         .unwrap_or_default();
     let text =
         std::str::from_utf8(&bytes).map_err(|_| Error::dogfood("event evidence must be UTF-8"))?;

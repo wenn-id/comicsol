@@ -14,13 +14,13 @@
 //! - Never accepts provider credentials or browser-supplied filesystem paths.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, BufRead, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use cap_primitives::fs as cap;
-use image::{ColorType, ImageFormat, Rgb, RgbImage, imageops};
+use image::{ColorType, ImageFormat};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -28,7 +28,7 @@ use crate::error::{Error, Result, contract};
 use crate::finalize::raster::{self, MAX_PIXELS, RasterError};
 use crate::mcp::lifecycle;
 use crate::page_quality;
-use crate::project_fs::{self, LOCK_NAME, LockedProject, ProjectLock};
+use crate::project_fs::{self, LOCK_NAME, LockedProject};
 use crate::recovery::{Change, publish};
 use crate::resume::timestamp;
 use crate::skill_commands::{normalization, repair as skill_repair, review as skill_review};
@@ -37,13 +37,15 @@ use crate::validation::{
 };
 use crate::{archive, finalize, init, manifest};
 
+mod raster_ops;
+
 const PROTOCOL_VERSION: &str = "1.0";
 const MAX_RASTER_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_SOURCE_BYTES: usize = 200 * 1024;
-const MAX_TOTAL_COMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_TOTAL_COMPRESSED_BYTES: u64 = archive::MAX_TOTAL;
 const MAX_WARNING_CHARS: usize = 500;
 const MAX_FILES: usize = 100_000;
-const MAX_DEPTH: usize = 128;
+
 const DEFAULT_GEN_DIMENSION: u64 = 1024;
 
 const PLAN_FIELDS: [(&str, &str); 4] = [
@@ -55,8 +57,6 @@ const PLAN_FIELDS: [(&str, &str); 4] = [
 
 /// Pinned local gateway for Comic Sol Studio.
 pub struct StudioGateway {
-    #[allow(dead_code)]
-    data_root: PathBuf,
     projects: File,
     staging: File,
     exports: File,
@@ -72,9 +72,8 @@ impl StudioGateway {
         if !data_root.is_absolute() {
             return Err(Error::invalid("studio data root must be an absolute path"));
         }
-        fs::create_dir_all(data_root)?;
-        let canonical = fs::canonicalize(data_root)?;
-        let root = project_fs::project_root(&canonical)?;
+        let (root, _) =
+            project_fs::external_target_absolute(&data_root.join("projects"), None, true)?;
         let open_child = |name: &str| -> Result<File> {
             let leaf = Path::new(name);
             if project_fs::metadata(&root, leaf)?.is_none() {
@@ -89,7 +88,6 @@ impl StudioGateway {
         let staging = open_child("staging")?;
         let exports = open_child("project-exports")?;
         Ok(Self {
-            data_root: canonical,
             projects,
             staging,
             exports,
@@ -103,8 +101,20 @@ impl StudioGateway {
     }
 
     fn dispatch_inner(&self, op: &str, params: &Value) -> Result<Value> {
-        if !params.is_object() {
-            return Err(Error::invalid("studio params must be a JSON object"));
+        let fields = params
+            .as_object()
+            .ok_or_else(|| Error::invalid("studio params must be a JSON object"))?;
+        for (key, value) in fields {
+            let valid = match key.as_str() {
+                "attempt" | "revision" => value.is_u64(),
+                "container" | "stage" | "media_type" | "executor_kind" | "executor_id"
+                | "provider" | "model" | "staging_output" | "reviewed_at" | "reviewer"
+                | "export_dir_name" | "mode" => value.is_string(),
+                _ => true,
+            };
+            if !valid && !value.is_null() {
+                return Err(Error::invalid("invalid optional Studio parameter type"));
+            }
         }
         match op {
             "studio.meta" => Ok(meta_payload()),
@@ -159,6 +169,12 @@ impl StudioGateway {
             _ => return invalid(),
         };
         let id = request.get("id").cloned().unwrap_or(Value::Null);
+        if !(id.is_null() || id.is_string() || id.is_i64() || id.is_u64()) {
+            return error_envelope(
+                &Value::Null,
+                Error::invalid("studio request id must be string, integer, or null"),
+            );
+        }
         let Some(op) = request.get("op").and_then(Value::as_str) else {
             return error_envelope(&id, Error::invalid("studio request requires string 'op'"));
         };
@@ -186,7 +202,7 @@ impl StudioGateway {
             dir = project_fs::open_dir(&dir, leaf)?;
         }
         let mut budget = MAX_FILES;
-        scan_no_symlinks(&dir, &mut budget, 0)?;
+        project_fs::scan_no_symlinks(&dir, &mut budget, 0)?;
         if !project_fs::metadata(&dir, Path::new("project.json"))?.is_some_and(|m| m.is_file()) {
             return Err(Error::boundary(
                 "security-error: project directory is not an initialized Comic Sol project",
@@ -324,18 +340,13 @@ impl StudioGateway {
 
     fn project_planning_input(&self, params: &Value) -> Result<Value> {
         let storage_name = req_str(params, "storage_name")?;
-        let (root, _leaf) = self.open_project_dir(storage_name)?;
-        let _lock = if project_fs::entry_exists(&root, Path::new(LOCK_NAME))? {
-            ProjectLock::read_only(&root)?
-        } else {
-            None
-        };
-        let project = manifest::read_project(&root, true)?;
-        let request = validation::read_value(&root, "source/request.json")?
+        let (locked, _) = self.lock_project(storage_name, 10)?;
+        let root = locked.root();
+        let project = manifest::read_project(root, true)?;
+        let request = validation::read_value(root, "source/request.json")?
             .filter(Value::is_object)
             .ok_or_else(|| Error::invalid("planning input is invalid"))?;
-        let source_bytes =
-            read_contained_bytes(&root, "source/input.txt", MAX_SOURCE_BYTES as u64)?;
+        let source_bytes = read_contained_bytes(root, "source/input.txt", MAX_SOURCE_BYTES as u64)?;
         let source = std::str::from_utf8(&source_bytes)
             .map_err(|_| Error::invalid("planning source is not UTF-8"))?;
         let title = project["title"]
@@ -457,20 +468,37 @@ impl StudioGateway {
             .iter()
             .map(|&(field, _)| (field, manifest::canonical(&docs[field])))
             .collect();
-        let mut changed = false;
-
-        if first_plan {
-            if project["status"] != "INIT"
-                || !project["artifacts"]
-                    .as_object()
-                    .is_some_and(serde_json::Map::is_empty)
-                || !project["settings"].is_object()
+        let mut changed = first_plan;
+        if !first_plan {
+            for &(field, rel) in &PLAN_FIELDS {
+                if read_contained_bytes(root, rel, contract::MAX_JSON_BYTES as u64)?
+                    != payloads[field]
+                {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if changed {
+            if first_plan
+                && (project["status"] != "INIT"
+                    || !project["artifacts"]
+                        .as_object()
+                        .is_some_and(serde_json::Map::is_empty)
+                    || !project["settings"].is_object())
             {
                 return Err(Error::invalid(
                     "first Plan requires a newly initialized canonical project",
                 ));
             }
-            let mut changes = Vec::new();
+            let mut changes = if first_plan {
+                Vec::new()
+            } else {
+                let (mut changes, _) =
+                    lifecycle::invalidate_changes(root, &mut project, "planning")?;
+                changes.retain(|c| !matches!(c, Change::Replace(path,_) if path=="project.json"));
+                changes
+            };
             for &(field, rel) in &PLAN_FIELDS {
                 changes.push(Change::Replace(rel.to_owned(), payloads[field].clone()));
             }
@@ -529,24 +557,6 @@ impl StudioGateway {
             publish(&locked, "studio-plan-update", changes)?;
             finalize::record_stage(&locked, &project, "planning")?;
             finalize::record_stage(&locked, &project, "storyboard")?;
-            changed = true;
-        } else {
-            let mut changed_fields = Vec::new();
-            for &(field, rel) in &PLAN_FIELDS {
-                let current = read_contained_bytes(root, rel, contract::MAX_JSON_BYTES as u64)?;
-                if current != payloads[field] {
-                    changed_fields.push((field, rel));
-                }
-            }
-            if !changed_fields.is_empty() {
-                let (mut changes, _removed) =
-                    lifecycle::invalidate_changes(root, &mut project, "planning")?;
-                for (field, rel) in changed_fields {
-                    changes.push(Change::Replace(rel.to_owned(), payloads[field].clone()));
-                }
-                publish(&locked, "studio-plan-update", changes)?;
-                changed = true;
-            }
         }
 
         let snap = snapshot_from_root(root, &leaf)?;
@@ -611,8 +621,7 @@ impl StudioGateway {
             ));
         }
         let prepared = handoff::prepare_locked(&locked)?;
-        let inspection = handoff::inspect_locked(root)?;
-        let bindings = handoff::agent_bindings_locked(root)?;
+        let (inspection, bindings) = handoff::inspect_with_bindings_locked(root)?;
         let mut ready_requests = Vec::new();
         for descriptor in items(&inspection["jobs"]) {
             if descriptor["status"] != "ready" {
@@ -630,7 +639,8 @@ impl StudioGateway {
             let prompt_path = job["prompt_path"]
                 .as_str()
                 .ok_or_else(|| Error::invalid("generation job identity is invalid"))?;
-            let prompt_bytes = read_contained_bytes(root, prompt_path, MAX_RASTER_BYTES)?;
+            let prompt_bytes =
+                read_contained_bytes(root, prompt_path, contract::MAX_JSON_BYTES as u64)?;
             let prompt = std::str::from_utf8(&prompt_bytes)
                 .map_err(|_| Error::invalid("generation prompt must be UTF-8"))?;
             let refs = items(&job["references"]);
@@ -690,8 +700,7 @@ impl StudioGateway {
         let storage_name = req_str(params, "storage_name")?;
         let (locked, leaf) = self.lock_project(storage_name, 10)?;
         let root = locked.root();
-        let inspection = handoff::inspect_locked(root)?;
-        let bindings = handoff::agent_bindings_locked(root)?;
+        let (inspection, bindings) = handoff::inspect_with_bindings_locked(root)?;
         let snap = snapshot_from_root(root, &leaf)?;
         let state = engine_state_digest(root)?;
         Ok(json!({
@@ -759,6 +768,9 @@ impl StudioGateway {
             .and_then(Value::as_str)
             .unwrap_or("comic-sol-web");
 
+        if subject_kind == "panel" && state_entry["status"] != "completed" {
+            lifecycle::check_promotion(root, subject_id)?;
+        }
         let accepted = handoff::submit_result_locked(
             &locked,
             handoff::SubmitInput {
@@ -957,6 +969,11 @@ impl StudioGateway {
 
         let (locked, leaf) = self.lock_project(storage_name, 120)?;
         let root = locked.root();
+        if manifest::read_project(root, false)?["status"] == "BLOCKED" {
+            return Err(Error::invalid(
+                "resume the blocked project before panel review",
+            ));
+        }
         let board = validation::read_value(root, "plan/storyboard.json")?
             .filter(Value::is_object)
             .ok_or_else(|| Error::invalid("storyboard is missing"))?;
@@ -1003,11 +1020,7 @@ impl StudioGateway {
         let has_failure = checks
             .iter()
             .any(|c| c["result"] == "fail" && c["severity"] == "error");
-        let warnings: Vec<String> = checks
-            .iter()
-            .filter(|c| c["result"] == "warning" || c["severity"] == "warning")
-            .filter_map(|c| c["evidence"].as_str().map(str::to_owned))
-            .collect();
+        let warnings = skill_review::review_warnings(&checks);
         for w in &warnings {
             validate_warning_text(w)?;
         }
@@ -1104,21 +1117,27 @@ impl StudioGateway {
             format!("qa/panels/{panel_id}.json"),
             manifest::canonical(&record),
         ));
-        if !warnings.is_empty() {
+        if has_failure || !warnings.is_empty() {
             let mut project = manifest::read_project(root, false)?;
-            append_unique_warnings(&mut project, &warnings)?;
-            changes.push(Change::Replace(
-                "project.json".into(),
-                manifest::canonical(&project),
-            ));
+            if !warnings.is_empty() {
+                append_unique_warnings(&locked, &mut project, &warnings, &mut changes)?;
+            }
+            if has_failure {
+                let plan = skill_repair::project_plan(root, false, Some(&record))?;
+                changes.push(Change::Replace(
+                    repair::PATH.into(),
+                    manifest::canonical(&plan),
+                ));
+                changes.extend(lifecycle::invalidate_changes(root, &mut project, "generation")?.0);
+            } else {
+                changes.push(Change::Replace(
+                    "project.json".into(),
+                    manifest::canonical(&project),
+                ));
+            }
         }
         publish(&locked, "studio-panel-review", changes)?;
-
-        if has_failure {
-            skill_repair::write_project_plan(&locked, false)?;
-            let project = manifest::read_project(root, false)?;
-            lifecycle::invalidate(&locked, project, "generation")?;
-        } else if all_panels_accepted(root)? {
+        if !has_failure && all_panels_accepted(root)? {
             let mut project = manifest::read_project(root, false)?;
             if project["status"] == "STORYBOARDED" && crate::resume::stages::references_ready(root)
             {
@@ -1193,12 +1212,7 @@ impl StudioGateway {
 
     fn review_page_input(&self, params: &Value) -> Result<Value> {
         let storage_name = req_str(params, "storage_name")?;
-        let page_number = params
-            .get("page_number")
-            .and_then(Value::as_u64)
-            .filter(|&v| v >= 1)
-            .ok_or_else(|| Error::invalid("page number is invalid"))?
-            as usize;
+        let page_number = required_page(params)?;
         let (locked, _) = self.lock_project(storage_name, 30)?;
         let root = locked.root();
         require_composed_page(root, page_number)?;
@@ -1214,12 +1228,7 @@ impl StudioGateway {
 
     fn review_publish_page(&self, params: &Value) -> Result<Value> {
         let storage_name = req_str(params, "storage_name")?;
-        let page_number = params
-            .get("page_number")
-            .and_then(Value::as_u64)
-            .filter(|&v| v >= 1)
-            .ok_or_else(|| Error::invalid("page number is invalid"))?
-            as usize;
+        let page_number = required_page(params)?;
         let checks = params
             .get("checks")
             .and_then(Value::as_array)
@@ -1253,13 +1262,15 @@ impl StudioGateway {
         let (locked, leaf) = self.lock_project(storage_name, 60)?;
         let root = locked.root();
         require_composed_page(root, page_number)?;
-        let (path, record) = page_quality::publish_page_quality_record_locked(
-            &locked,
+        let record = page_quality::build_page_quality_record_locked(
+            root,
             page_number,
             checks,
             reviewer,
             &reviewed_at,
         )?;
+        let path = format!("qa/pages/page-{page_number:03}.json");
+        let mut changes = vec![Change::Replace(path.clone(), manifest::canonical(&record))];
         let warnings: Vec<String> = items(&record["unresolved_warnings"])
             .iter()
             .filter_map(|v| v.as_str().map(str::to_owned))
@@ -1269,16 +1280,13 @@ impl StudioGateway {
                 validate_warning_text(w)?;
             }
             let mut project = manifest::read_project(root, false)?;
-            append_unique_warnings(&mut project, &warnings)?;
-            publish(
-                &locked,
-                "studio-page-review-warnings",
-                vec![Change::Replace(
-                    "project.json".into(),
-                    manifest::canonical(&project),
-                )],
-            )?;
+            append_unique_warnings(&locked, &mut project, &warnings, &mut changes)?;
+            changes.push(Change::Replace(
+                "project.json".into(),
+                manifest::canonical(&project),
+            ));
         }
+        publish(&locked, "studio-page-review", changes)?;
         let snap = snapshot_from_root(root, &leaf)?;
         let state = engine_state_digest(root)?;
         Ok(json!({
@@ -1291,12 +1299,7 @@ impl StudioGateway {
 
     fn review_migrate_page(&self, params: &Value) -> Result<Value> {
         let storage_name = req_str(params, "storage_name")?;
-        let page_number = params
-            .get("page_number")
-            .and_then(Value::as_u64)
-            .filter(|&v| v >= 1)
-            .ok_or_else(|| Error::invalid("page number is invalid"))?
-            as usize;
+        let page_number = required_page(params)?;
         let (locked, leaf) = self.lock_project(storage_name, 30)?;
         let (record, migrated) =
             page_quality::migrate_page_quality_record_locked(&locked, page_number)?;
@@ -1417,11 +1420,17 @@ impl StudioGateway {
             let stem = format!("{leaf}-r{revision}");
             let mut filename = format!("{stem}{}", archive::SUFFIX);
             let mut seq = 2u32;
-            while project_fs::entry_exists(&export_dir, Path::new(&filename))? {
+            loop {
+                match archive::export_locked_to_dir(&locked, &leaf, &export_dir, &filename) {
+                    Ok(_) => break,
+                    Err(e) if e.is_exists() => {}
+                    Err(e) => return Err(e),
+                }
                 filename = format!("{stem}-{seq}{}", archive::SUFFIX);
-                seq += 1;
+                seq = seq
+                    .checked_add(1)
+                    .ok_or_else(|| Error::limit("archive filename attempts"))?;
             }
-            archive::export_locked_to_dir(root, &leaf, &export_dir, &filename)?;
             let archive_file =
                 project_fs::open_file(&export_dir, Path::new(&filename), false, false)?;
             let size = archive_file.metadata()?.len();
@@ -1444,176 +1453,6 @@ impl StudioGateway {
             "engine_state": state,
         }))
     }
-
-    fn raster_validate(&self, params: &Value) -> Result<Value> {
-        let staging_input = req_str(params, "staging_input")?;
-        let min_dim = match params.get("min_dimension") {
-            None => 1,
-            Some(value) => value
-                .as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-                .filter(|n| *n > 0)
-                .ok_or_else(|| Error::invalid("min_dimension must be a positive integer"))?,
-        };
-        let require_opaque_png = match params.get("require_opaque_png") {
-            None => false,
-            Some(value) => value
-                .as_bool()
-                .ok_or_else(|| Error::invalid("require_opaque_png must be boolean"))?,
-        };
-        let bytes = self.read_staging_bytes(staging_input, MAX_RASTER_BYTES)?;
-        let sha256 = bytes_hash(&bytes);
-        let (decoded, format, _encoded_size, orientation) = raster::normalization_source(&bytes)
-            .map_err(|err| match err {
-                RasterError::UnsupportedFormat => {
-                    Error::image("source image format must be PNG, JPEG, or WEBP")
-                }
-                RasterError::PixelLimitExceeded => {
-                    Error::image("source image exceeds the decoded pixel limit")
-                }
-                RasterError::Unreadable => Error::image("source is not a readable image"),
-            })?;
-        let has_alpha = matches!(
-            decoded.color(),
-            ColorType::La8
-                | ColorType::Rgba8
-                | ColorType::La16
-                | ColorType::Rgba16
-                | ColorType::Rgba32F
-        );
-        let (width, height) = (decoded.width(), decoded.height());
-        if require_opaque_png && (format != ImageFormat::Png || has_alpha) {
-            return Err(Error::image(
-                "raster must be an opaque PNG without transparency",
-            ));
-        }
-        if width < min_dim || height < min_dim {
-            return Err(Error::image(format!(
-                "raster dimensions must both be at least {min_dim}px"
-            )));
-        }
-        let format_name = match format {
-            ImageFormat::Png => "PNG",
-            ImageFormat::Jpeg => "JPEG",
-            ImageFormat::WebP => "WEBP",
-            _ => "UNKNOWN",
-        };
-        Ok(json!({
-            "valid": true,
-            "format": format_name,
-            "width": width,
-            "height": height,
-            "exif_orientation": orientation,
-            "has_alpha": has_alpha,
-            "sha256": sha256,
-            "size_bytes": bytes.len(),
-        }))
-    }
-
-    fn raster_normalize(&self, params: &Value) -> Result<Value> {
-        let staging_input = req_str(params, "staging_input")?;
-        let staging_output = req_str(params, "staging_output")?;
-        let width = params
-            .get("width")
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-            .filter(|&v| v > 0)
-            .ok_or_else(|| Error::invalid("target width must be a positive integer"))?;
-        let height = params
-            .get("height")
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-            .filter(|&v| v > 0)
-            .ok_or_else(|| Error::invalid("target height must be a positive integer"))?;
-        if width > raster::MAX_DIMENSION
-            || height > raster::MAX_DIMENSION
-            || u64::from(width) * u64::from(height) > MAX_PIXELS
-        {
-            return Err(Error::invalid(
-                "target size exceeds the decoded pixel limit",
-            ));
-        }
-        let mode = params
-            .get("mode")
-            .and_then(Value::as_str)
-            .unwrap_or("exact");
-        if !matches!(mode, "exact" | "fit" | "crop") {
-            return Err(Error::invalid(
-                "normalization mode must be one of exact, fit, or crop",
-            ));
-        }
-        let bytes = self.read_staging_bytes(staging_input, MAX_RASTER_BYTES)?;
-        let (decoded, _format, _encoded_size, _orientation) = raster::normalization_source(&bytes)
-            .map_err(|err| match err {
-                RasterError::UnsupportedFormat => {
-                    Error::image("source image format must be PNG, JPEG, or WEBP")
-                }
-                RasterError::PixelLimitExceeded => {
-                    Error::image("source image exceeds the decoded pixel limit")
-                }
-                RasterError::Unreadable => Error::image("source is not a readable image"),
-            })?;
-        let oriented = decoded.into_rgb8();
-        let (w, h) = oriented.dimensions();
-        let across = u64::from(w) * u64::from(height);
-        let down = u64::from(h) * u64::from(width);
-        let ratio = |lhs, rhs, div| (u64::from(lhs) * u64::from(rhs) / u64::from(div)) as u32;
-        let output_img = match mode {
-            "exact" if across != down => {
-                return Err(Error::invalid(
-                    "exact normalization requires matching aspect ratios",
-                ));
-            }
-            "fit" => {
-                let resized = if across >= down {
-                    [width, ratio(h, width, w).max(1)]
-                } else {
-                    [ratio(w, height, h).max(1), height]
-                };
-                let origin = [(width - resized[0]) / 2, (height - resized[1]) / 2];
-                let fit = raster::resize(
-                    &oriented,
-                    resized[0],
-                    resized[1],
-                    [0.0, 0.0, w as f32, h as f32],
-                );
-                let mut canvas = RgbImage::from_pixel(width, height, Rgb([255; 3]));
-                imageops::replace(
-                    &mut canvas,
-                    &fit,
-                    i64::from(origin[0]),
-                    i64::from(origin[1]),
-                );
-                canvas
-            }
-            "crop" => {
-                let (cw, ch) = if across > down {
-                    (ratio(h, width, height), h)
-                } else {
-                    (w, ratio(w, height, width))
-                };
-                if cw == 0 || ch == 0 {
-                    return Err(Error::invalid("normalization crop is empty"));
-                }
-                let (x, y) = ((w - cw) / 2, (h - ch) / 2);
-                let cropped = imageops::crop_imm(&oriented, x, y, cw, ch).to_image();
-                raster::resize(&cropped, width, height, [0.0, 0.0, cw as f32, ch as f32])
-            }
-            _ => raster::resize(&oriented, width, height, [0.0, 0.0, w as f32, h as f32]),
-        };
-        let encoded = raster::png(&output_img)?;
-        let sha256 = bytes_hash(&encoded);
-        let size_bytes = encoded.len();
-        self.write_staging_bytes(staging_output, &encoded)?;
-        Ok(json!({
-            "staging_output": staging_output,
-            "media_type": "image/png",
-            "width": width,
-            "height": height,
-            "sha256": sha256,
-            "size_bytes": size_bytes,
-        }))
-    }
 }
 
 /// Serve line-delimited JSON Studio requests over stdin/stdout pinned to `root`.
@@ -1626,11 +1465,17 @@ pub fn serve(root: &Path) -> Result<()> {
     loop {
         frame.clear();
         if (&mut input)
-            .take(max as u64 + 1)
+            .take(max as u64 + 2)
             .read_until(b'\n', &mut frame)?
             == 0
         {
             return Ok(());
+        }
+        if frame.ends_with(b"\n") {
+            frame.pop();
+            if frame.ends_with(b"\r") {
+                frame.pop();
+            }
         }
         let oversized = frame.len() > max;
         let response = gateway.handle_frame(&frame);
@@ -1700,6 +1545,14 @@ fn error_envelope(id: &Value, error: Error) -> Value {
     })
 }
 
+fn required_page(params: &Value) -> Result<usize> {
+    params["page_number"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n > 0)
+        .ok_or_else(|| Error::invalid("page number is invalid"))
+}
+
 fn req_str<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
     params
         .get(key)
@@ -1710,6 +1563,7 @@ fn req_str<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
 
 fn validate_safe_segment(value: &str, label: &str) -> Result<()> {
     if value.is_empty()
+        || project_fs::invalid_windows_name(value)
         || value.len() > 128
         || matches!(value, "." | "..")
         || !value
@@ -1723,6 +1577,7 @@ fn validate_safe_segment(value: &str, label: &str) -> Result<()> {
 
 fn validate_safe_filename(value: &str, label: &str) -> Result<()> {
     if value.is_empty()
+        || project_fs::invalid_windows_name(value)
         || value.len() > 180
         || value.starts_with('.')
         || value.contains("..")
@@ -1747,34 +1602,6 @@ fn validate_storage_name(storage_name: &str) -> Result<Vec<String>> {
         validate_safe_segment(part, "storage_name")?;
     }
     Ok(parts.into_iter().map(str::to_owned).collect())
-}
-
-fn scan_no_symlinks(dir: &File, budget: &mut usize, depth: usize) -> Result<()> {
-    if depth > MAX_DEPTH {
-        return Err(Error::limit("the maximum project path depth"));
-    }
-    let names = project_fs::names_bounded(dir, *budget).map_err(|err| {
-        if err.kind() == io::ErrorKind::InvalidData {
-            Error::limit("the project entry count limit")
-        } else {
-            err.into()
-        }
-    })?;
-    *budget -= names.len();
-    for name in names {
-        let leaf = Path::new(&name);
-        let meta = project_fs::metadata(dir, leaf).map_err(|err| {
-            if err.code() == "CS-SEC-001" {
-                Error::boundary("security-error: project contains a symlink")
-            } else {
-                err
-            }
-        })?;
-        if meta.is_some_and(|m| m.is_dir()) {
-            scan_no_symlinks(&project_fs::open_dir(dir, leaf)?, budget, depth + 1)?;
-        }
-    }
-    Ok(())
 }
 
 fn snapshot_from_root(root: &File, leaf: &str) -> Result<Value> {
@@ -1863,7 +1690,7 @@ fn engine_state_digest(root: &File) -> Result<String> {
             let meta = project_fs::metadata(&dir, Path::new(leaf))?
                 .ok_or_else(|| Error::invalid("project changed during digest"))?;
             if meta.is_dir() {
-                if rel.split('/').count() > MAX_DEPTH {
+                if rel.split('/').count() > project_fs::MAX_DEPTH {
                     return Err(Error::limit("the maximum project path depth"));
                 }
                 stack.push((rel, project_fs::open_dir(&dir, Path::new(leaf))?));
@@ -1874,11 +1701,22 @@ fn engine_state_digest(root: &File) -> Result<String> {
     }
     entries.sort_unstable();
     let mut hasher = Sha256::new();
+    let mut remaining = archive::MAX_TOTAL;
     for rel in entries {
-        let bytes = read_contained_bytes(root, &rel, MAX_RASTER_BYTES)?;
+        let (parent, name) =
+            artifact(root, &rel)?.ok_or_else(|| Error::invalid("project changed during digest"))?;
+        let file = project_fs::open_file(&parent, &name, false, false)?;
+        let limit = remaining.min(MAX_RASTER_BYTES);
+        if file.metadata()?.len() > limit {
+            return Err(Error::limit("the project digest size limit"));
+        }
         hasher.update(rel.as_bytes());
         hasher.update(b"\0");
-        hasher.update(&bytes);
+        let n = io::copy(&mut file.take(limit + 1), &mut hasher)?;
+        if n > limit {
+            return Err(Error::limit("the project digest size limit"));
+        }
+        remaining -= n;
         hasher.update(b"\0");
     }
     Ok(format!("{:x}", hasher.finalize()))
@@ -1970,7 +1808,12 @@ fn validate_warning_text(text: &str) -> Result<()> {
     Ok(())
 }
 
-fn append_unique_warnings(project: &mut Value, warnings: &[String]) -> Result<()> {
+fn append_unique_warnings(
+    locked: &LockedProject,
+    project: &mut Value,
+    warnings: &[String],
+    changes: &mut Vec<Change>,
+) -> Result<()> {
     let list = project["warnings"]
         .as_array_mut()
         .ok_or_else(|| Error::invalid("manifest warnings must be an array"))?;
@@ -1982,5 +1825,11 @@ fn append_unique_warnings(project: &mut Value, warnings: &[String]) -> Result<()
             list.push(Value::String(w.clone()));
         }
     }
+    if project["status"] == "COMPLETE" {
+        project["status"] = "COMPLETE_WITH_WARNINGS".into();
+        lifecycle::update_handoff(locked, project, "COMPLETE_WITH_WARNINGS", changes)?;
+    }
+    project["updated_at"] = timestamp().into();
+    validation::bound_manifest(project)?;
     Ok(())
 }

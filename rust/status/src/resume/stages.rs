@@ -477,7 +477,7 @@ pub(crate) fn references_ready(root: &File) -> bool {
         return false;
     };
     let characters = items(&bible["characters"]);
-    !characters.is_empty()
+    bible["characters"].is_array()
         && characters.iter().all(|character| {
             character["id"].as_str().is_some_and(|id| {
                 artifact(root, &format!("references/characters/{id}.png"))

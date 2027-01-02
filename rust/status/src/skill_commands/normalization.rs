@@ -53,7 +53,21 @@ pub(crate) fn prepare_in_memory(
     if bytes.len() as u64 > MAX_RASTER {
         return Err(Error::limit("the raster byte limit"));
     }
-    let (decoded, format, encoded_size, orientation) = raster::normalization_source(&bytes)
+    let (clean, mut record) = normalize_bytes(&bytes, width, height, mode)?;
+    let destination = format!("panels/{id}/clean.png");
+    record["panel_id"] = id.into();
+    record["clean"]["path"] = destination.clone().into();
+    record["source"]["path"] = source.into();
+    Ok((destination, clean, record))
+}
+
+pub(crate) fn normalize_bytes(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    mode: &str,
+) -> Result<(Vec<u8>, Value)> {
+    let (decoded, format, encoded_size, orientation) = raster::normalization_source(bytes)
         .map_err(|error| match error {
             RasterError::UnsupportedFormat => {
                 Error::image("source image format must be PNG, JPEG, or WEBP")
@@ -61,9 +75,7 @@ pub(crate) fn prepare_in_memory(
             RasterError::PixelLimitExceeded => {
                 Error::image("source image exceeds the decoded pixel limit")
             }
-            RasterError::Unreadable => {
-                Error::image(format!("source is not a readable image: {source}"))
-            }
+            RasterError::Unreadable => Error::image("source is not a readable image"),
         })?;
     let format = match format {
         ImageFormat::Png => "PNG",
@@ -139,17 +151,16 @@ pub(crate) fn prepare_in_memory(
         _ => resize(&oriented, resized),
     };
     let clean = raster::png(&image)?;
-    let destination = format!("panels/{id}/clean.png");
     let record = json!({
-        "clean":{"mode":"RGB", "path":destination, "sha256":bytes_hash(&clean), "size":[width,height]},
+        "clean":{"mode":"RGB", "sha256":bytes_hash(&clean), "size":[width,height]},
         "implementation_version":"1",
         "operation":{"crop_box":crop, "mode":mode, "paste_origin":origin, "resized_size":resized},
-        "panel_id":id, "schema_version":"1.0",
+        "schema_version":"1.0",
         "source":{"encoded_size":encoded_size, "exif_orientation":orientation, "format":format,
-            "path":source, "sha256":bytes_hash(&bytes), "size":[w,h]},
+            "sha256":bytes_hash(bytes), "size":[w,h]},
         "target_size":[width,height],
     });
-    Ok((destination, clean, record))
+    Ok((clean, record))
 }
 
 pub(super) fn run(locked: &LockedProject, args: &Arguments) -> Result<Value> {

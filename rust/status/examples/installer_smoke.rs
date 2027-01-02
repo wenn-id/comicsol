@@ -2,18 +2,6 @@
 // as release evidence. Only accept the local test's exact manifest and paths.
 use std::{env, fs, path::Path, process::Command};
 
-fn windows_shell() -> &'static str {
-    if Command::new("pwsh")
-        .arg("-Version")
-        .output()
-        .is_ok_and(|out| out.status.success())
-    {
-        "pwsh"
-    } else {
-        "powershell.exe"
-    }
-}
-
 fn main() {
     let args: Vec<_> = env::args_os().collect();
     if args.get(1).is_some_and(|v| v == "verify-blob") {
@@ -33,6 +21,21 @@ fn main() {
         );
         return;
     }
+    if cfg!(windows) {
+        smoke(&args, "powershell.exe");
+        if Command::new("pwsh")
+            .arg("-Version")
+            .output()
+            .is_ok_and(|out| out.status.success())
+        {
+            smoke(&args, "pwsh");
+        }
+    } else {
+        smoke(&args, "sh");
+    }
+}
+
+fn smoke(args: &[std::ffi::OsString], shell: &str) {
     // PowerShell treats verbatim paths returned by canonicalize as remote paths.
     // Use ordinary absolute paths and keep the host execution policy intact.
     let local = |p: &Path| {
@@ -57,7 +60,6 @@ fn main() {
     assert!(file.ends_with(".zip") && Path::new(file).components().count() == 1);
     let bundle = home.join("signature-test");
     fs::write(&bundle, b"unsigned test fixture").unwrap();
-    let shell = if cfg!(windows) { windows_shell() } else { "sh" };
 
     let fault_script = home.join(if cfg!(windows) {
         "fault.ps1"
@@ -68,6 +70,7 @@ fn main() {
         |target_root: &Path, uninstall: bool, valid: bool, archive_override: Option<&Path>| {
             let mut c = if cfg!(windows) {
                 let mut cmd = Command::new(shell);
+                cmd.env_remove("PSModulePath");
                 cmd.args([
                     "-NoProfile",
                     "-NonInteractive",
@@ -228,8 +231,19 @@ fn main() {
         "active-version must not contain a UTF-8 BOM"
     );
 
+    fs::create_dir(root.join("bin.new")).unwrap();
+    fs::write(root.join("active-version.new"), b"stale").unwrap();
+    fs::write(root.join(".comic-sol-install.new"), b"stale").unwrap();
+    let uninstall_root = if cfg!(windows) {
+        root.with_file_name("RUNTIME")
+    } else {
+        root.clone()
+    };
     // 6. Clean uninstall + idempotent repeated uninstall.
-    invoke(&root, true, true, None);
+    invoke(&uninstall_root, true, true, None);
+    for stale in ["bin.new", "active-version.new", ".comic-sol-install.new"] {
+        assert!(!root.join(stale).exists());
+    }
     assert!(!app.exists());
     invoke(&root, true, true, None);
 
