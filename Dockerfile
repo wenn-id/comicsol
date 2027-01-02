@@ -1,5 +1,5 @@
 # Assemble a local Linux amd64 runtime from the already-qualified native ZIP.
-FROM ubuntu:24.04@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a AS libraries
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS libraries
 RUN set -eu; \
     test "$(dpkg --print-architecture)" = amd64; \
     mkdir -p /runtime/lib64 /runtime/lib /runtime/licenses /runtime/data /runtime/home/comic-sol /runtime/tmp; \
