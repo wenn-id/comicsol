@@ -161,6 +161,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          # PR HEAD is the merge commit. Its first parent is the PR base.
+          fetch-depth: ${{ matrix.mode == 'manual' && github.event_name == 'pull_request' && 2 || 1 }}
+      - name: Detect native changes in the pull request
+        id: native
+        if: matrix.mode == 'manual' && github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet --no-renames "${BASE_SHA}...HEAD" -- \
+            ':(glob)**/*.c' ':(glob)**/*.cc' ':(glob)**/*.cpp' \
+            ':(glob)**/*.h' ':(glob)**/*.hpp' \
+            ':(glob)**/CMakeLists.txt' ':(glob)**/*.cmake' \
+            ':(glob)**/build.rs' ':(glob)**/Cargo.toml' ':(glob)**/Cargo.lock' \
+            '.github/workflows/native.yml'; then
+            echo 'No C/C++ or native dependency changes in this PR. Skipping C/C++ analysis.'
+            echo 'skip=true' >> "$GITHUB_OUTPUT"
+          elif [[ $? != 1 ]]; then
+            echo '::warning::Could not determine native changes. Running full C/C++ analysis.'
+          fi
       # Rust extraction runs build.rs even in none mode. It needs Blood
       # to generate resume_stages.rs. Cache only the verified archive.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -169,6 +189,7 @@ jobs:
           path: ${{ runner.temp }}/blood/blood.tgz
           key: blood-0.0.26-linux-x86_64-48d8559540831112
       - name: Set up the native build script
+        if: steps.native.outputs.skip != 'true'
         run: |
           set -euo pipefail
           rustup toolchain install 1.101.0 --profile minimal
@@ -184,22 +205,26 @@ jobs:
           test -x "$blood_bin"
           dirname "$blood_bin" >> "$GITHUB_PATH"
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        if: steps.native.outputs.skip != 'true'
         with:
           languages: ${{ matrix.languages }}
           build-mode: ${{ matrix.mode }}
       - name: Trace native codec compilation
-        if: matrix.mode == 'manual'
+        if: matrix.mode == 'manual' && steps.native.outputs.skip != 'true'
         working-directory: rust/status
         # CMake downloads third-party sources into OUT_DIR. Trace the full
         # build while keeping those dependencies outside the source checkout.
         env:
+          CMAKE_BUILD_PARALLEL_LEVEL: 4
           CARGO_TARGET_DIR: ${{ runner.temp }}/native-codeql
-        run: cargo build --release --locked --bin comic-sol
+        run: cargo build --locked --bin comic-sol
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        if: steps.native.outputs.skip != 'true'
         with:
-          upload: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'always' || 'never' }}
+          upload: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || (matrix.mode == 'manual' && github.event_name != 'pull_request')) && 'always' || 'never' }}
           output: sarif
       - name: Report unsuppressed findings
+        if: steps.native.outputs.skip != 'true'
         shell: bash
         env:
           MINIMUM: ${{ matrix.minimum }}
