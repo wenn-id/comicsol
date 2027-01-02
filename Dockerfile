@@ -8,9 +8,10 @@ RUN set -eu; \
     for lib in libc.so.6 libm.so.6 libgcc_s.so.1 libstdc++.so.6 libz.so.1; do \
         cp -L "/usr/lib/x86_64-linux-gnu/$lib" /runtime/lib/; \
     done; \
+    . /etc/os-release; test "$ID" = ubuntu; test -n "$VERSION_ID"; \
     for pkg in libc6 libgcc-s1 libstdc++6 zlib1g; do \
         cp "/usr/share/doc/$pkg/copyright" "/runtime/licenses/$pkg"; \
-        dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\n' "$pkg" >> /runtime/os-packages.tsv; \
+        dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\t'"$ID-$VERSION_ID"'\n' "$pkg" >> /runtime/os-packages.tsv; \
     done; \
     cp -R /usr/share/common-licenses /runtime/licenses/
 

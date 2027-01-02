@@ -23,8 +23,10 @@ docker export "$cid" | tar tf - >candidate/container-files.txt
 bash ci/native-only.sh --container-list candidate/container-files.txt
 # Pair the engine BOM with an inventory of the exact four OS library packages.
 jq -Rn --arg image "$image" '
-  [inputs | split("\t") | {type:"library",name:.[0],version:.[1],
-    purl:("pkg:deb/ubuntu/"+(.[0]|@uri)+"@"+(.[1]|@uri)+"?arch="+.[2]+"&distro=ubuntu-24.04")}] as $libs |
+  [inputs | split("\t") |
+    if (.[3] | test("^ubuntu-[0-9]{2}[.][0-9]{2}$")) then . else error("invalid Ubuntu release") end |
+    {type:"library",name:.[0],version:.[1],
+    purl:("pkg:deb/ubuntu/"+(.[0]|@uri)+"@"+(.[1]|@uri)+"?arch="+.[2]+"&distro="+.[3])}] as $libs |
   if ([$libs[].name]|sort) != ["libc6","libgcc-s1","libstdc++6","zlib1g"] then error("unexpected runtime inventory") else
   {bomFormat:"CycloneDX",specVersion:"1.6",version:1,
     metadata:{component:{type:"container",name:"comic-sol",version:$image}},components:$libs} end
