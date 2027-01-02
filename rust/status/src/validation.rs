@@ -359,7 +359,7 @@ pub(crate) fn file_hash(root: &File, path: &str) -> Result<Option<String>> {
 
 pub(crate) fn bytes_hash(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(bytes))
+    hex::encode(Sha256::digest(bytes))
 }
 
 pub(crate) fn python_whitespace(character: char) -> bool {

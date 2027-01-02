@@ -100,7 +100,7 @@ fn main() {
     run(&["validate"], &["--stage", "panels"]);
     run(&["skill", "letter"], &[]);
     run(&["skill", "compose"], &["--all"]);
-    let hash = |path: &Path| format!("{:x}", Sha256::digest(fs::read(path).unwrap()));
+    let hash = |path: &Path| hex::encode(Sha256::digest(fs::read(path).unwrap()));
     let reviews = [
         include_bytes!("../tests/sunlight/page-001.json").as_slice(),
         include_bytes!("../tests/sunlight/page-002.json").as_slice(),

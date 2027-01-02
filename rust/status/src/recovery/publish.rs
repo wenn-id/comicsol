@@ -224,7 +224,7 @@ fn stage(root: &File, tx: &File, id: &str, index: usize, change: &Change) -> Res
         use sha2::Digest;
         (
             Some(format!("{TX_BASE}/{id}/{backup_name}")),
-            Some(format!("{:x}", hasher.finalize())),
+            Some(hex::encode(hasher.finalize())),
         )
     } else {
         (None, None)

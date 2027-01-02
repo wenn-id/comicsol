@@ -15,6 +15,7 @@ cap-fs-ext = "4.0"
 cap-primitives = "4.0"
 caseless = "0.2.2"
 flate2 = "1.1.11"
+hex = "0.4.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 png = "0.18.1"
 regex = "1"

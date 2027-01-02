@@ -472,5 +472,5 @@ pub(crate) fn sha256(mut file: File) -> io::Result<String> {
         }
         digest.update(&bytes[..count]);
     }
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(hex::encode(digest.finalize()))
 }

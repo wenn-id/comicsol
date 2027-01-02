@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::{env, fs, path::Path, process::Command};
 
 fn hash(path: &Path) -> String {
-    format!("{:x}", Sha256::digest(fs::read(path).unwrap()))
+    hex::encode(Sha256::digest(fs::read(path).unwrap()))
 }
 
 fn deterministic_uuid_urn(seed: &str) -> String {

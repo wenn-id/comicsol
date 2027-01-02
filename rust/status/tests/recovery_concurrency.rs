@@ -7,7 +7,7 @@ use std::path::Path;
 use std::thread;
 
 fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    hex::encode(Sha256::digest(bytes))
 }
 
 fn init_project(s: &Sandbox, title: &str) -> std::path::PathBuf {
