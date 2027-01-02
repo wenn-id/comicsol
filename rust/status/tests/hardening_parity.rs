@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Instant;
 
 fn sha256(path: &Path) -> String {
-    format!("{:x}", Sha256::digest(fs::read(path).unwrap()))
+    hex::encode(Sha256::digest(fs::read(path).unwrap()))
 }
 
 fn save_json(path: &Path, value: &Value) {

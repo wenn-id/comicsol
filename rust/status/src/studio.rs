@@ -1712,6 +1712,7 @@ fn engine_state_digest(root: &File) -> Result<String> {
     entries.sort_unstable();
     let mut hasher = Sha256::new();
     let mut remaining = archive::MAX_TOTAL;
+    let mut buffer = [0; 16 * 1024];
     for rel in entries {
         let (parent, name) =
             artifact(root, &rel)?.ok_or_else(|| Error::invalid("project changed during digest"))?;
@@ -1722,14 +1723,23 @@ fn engine_state_digest(root: &File) -> Result<String> {
         }
         hasher.update(rel.as_bytes());
         hasher.update(b"\0");
-        let n = io::copy(&mut file.take(limit + 1), &mut hasher)?;
-        if n > limit {
-            return Err(Error::limit("the project digest size limit"));
+        let mut input = file.take(limit + 1);
+        loop {
+            let count = match input.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => count,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err.into()),
+            };
+            if input.limit() == 0 {
+                return Err(Error::limit("the project digest size limit"));
+            }
+            hasher.update(&buffer[..count]);
+            remaining -= count as u64;
         }
-        remaining -= n;
         hasher.update(b"\0");
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(hex::encode(hasher.finalize()))
 }
 
 fn panel_bindings_from_disk(root: &File, panel_id: &str) -> Result<Value> {

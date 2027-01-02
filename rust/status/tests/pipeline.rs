@@ -25,7 +25,7 @@ fn render_review_export_and_detect_stale_artifacts() {
     let dir = s.0.join(init["project_id"].as_str().unwrap());
     let p = dir.to_str().unwrap();
     let step = |cmd: &str, args: &[&str]| s.ok(&[&["skill", cmd, p][..], args].concat());
-    let digest = |name: &str| format!("{:x}", Sha256::digest(fs::read(dir.join(name)).unwrap()));
+    let digest = |name: &str| hex::encode(Sha256::digest(fs::read(dir.join(name)).unwrap()));
     let save = |name: &str, value: &Value| {
         let path = dir.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();

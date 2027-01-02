@@ -505,7 +505,7 @@ fn aggregate(hashes: &Hashes) -> String {
             digest.update([value]);
         }
     }
-    format!("{:x}", digest.finalize())
+    hex::encode(digest.finalize())
 }
 
 struct Marker {
