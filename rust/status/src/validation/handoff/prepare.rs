@@ -43,14 +43,7 @@ pub(crate) fn prepare_locked(locked: &LockedProject) -> Result<Value> {
     let mut project = manifest::read_project(root, true)?;
     let migrated = project["schema_version"] == project_contract::LEGACY_PROJECT_SCHEMA_VERSION;
     if migrated {
-        if project.get("handoff").is_some() {
-            return Err(Error::invalid(
-                "project schema 1.0 must not contain a handoff object",
-            ));
-        }
-        project["schema_version"] = project_contract::CURRENT_PROJECT_SCHEMA_VERSION.into();
-        project["handoff"] =
-            json!({"contract_version": "1.0", "locked_scope_sha256": null, "manifest_path": null});
+        project = manifest::migrate_project_in_memory(&project)?;
         super::super::bound_manifest(&project)?;
     }
     let previous = snapshot(root, &project)?;

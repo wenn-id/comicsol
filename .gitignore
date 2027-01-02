@@ -21,3 +21,10 @@ target/
 *.obj
 *.o
 .DS_Store
+Thumbs.db
+.worktrees/
+comic-sol-output/
+/samples/sunlight-courier/panels/raw/*.png
+/samples/sunlight-courier/panels/clean/*.png
+/blood.sha
+/sarif/

@@ -1219,3 +1219,24 @@ pub(crate) fn migrate_page_quality_record_locked(
     )?;
     Ok((migrated, true))
 }
+
+#[test]
+fn dialogue_reports_specific_tail_errors() {
+    let mut panel = json!({"text":[{"kind":"dialogue","id":"line","speaker":"alex","speaker_anchor":[0.5,0.5]}]});
+    let mut placement = json!({"kind":"dialogue","tail":{"speaker_anchor":[0.5,0.5],"attachment":[200,200]},
+        "box":{"x":0,"y":0,"width":10,"height":10},
+        "attribution":{"authored_speaker":"alex","speaker":"alex","resolution":"declared","speaker_anchor":[0.5,0.5]}});
+    let check = |panel: &Value, placement: &Value, expected: &str| {
+        let placements = BTreeMap::from([("line".to_string(), placement)]);
+        let regions = tail_geometry_regions("p01-01", panel, &placements, 400, 400);
+        assert_eq!(regions[0]["reason"], expected);
+    };
+    check(&panel, &placement, "detached-tail");
+    placement["attribution"]["speaker"] = "other".into();
+    check(&panel, &placement, "speaker-mismatch");
+    placement["attribution"]["speaker"] = "alex".into();
+    placement["tail"]["speaker_anchor"] = json!([1.2, 0.5]);
+    check(&panel, &placement, "speaker-anchor-mismatch");
+    panel["text"][0]["speaker_anchor"] = json!([1.2, 0.5]);
+    check(&panel, &placement, "speaker-anchor-out-of-range");
+}

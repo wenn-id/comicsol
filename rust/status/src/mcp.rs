@@ -452,17 +452,16 @@ impl StudioEngine {
             return Err(limit());
         }
         let text = std::str::from_utf8(input).map_err(|_| invalid())?;
-        let value = Some(
-            manifest::parse_document(text, "Studio request").map_err(|e| {
-                if e.code() == "CS-SEC-002" {
-                    limit()
-                } else {
-                    invalid()
-                }
-            })?,
-        )
-        .filter(|v| v.is_object() && v["name"].is_string() && v["arguments"].is_object())
-        .ok_or_else(|| tool_error("Invalid Studio request"))?;
+        let value = manifest::parse_document(text, "Studio request").map_err(|e| {
+            if e.code() == "CS-SEC-002" {
+                limit()
+            } else {
+                invalid()
+            }
+        })?;
+        if !value["name"].is_string() || !value["arguments"].is_object() {
+            return Err(invalid());
+        }
         let result = self.0.call(&value);
         if result["isError"] == false {
             Ok(result["structuredContent"].clone())

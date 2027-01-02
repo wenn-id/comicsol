@@ -355,6 +355,17 @@ mod tests {
     }
 
     #[test]
+    fn second_writer_times_out_until_lock_is_released() {
+        let fixture = Fixture::new();
+        let locked = LockedProject::open(&fixture.0, false).unwrap();
+        let contender =
+            || LockedProject::open_with_timeout(&fixture.0, false, std::time::Duration::ZERO);
+        assert_eq!(contender().err().unwrap().code(), "CS-PROJ-004");
+        drop(locked);
+        assert!(contender().is_ok());
+    }
+
+    #[test]
     fn reject_protected_or_repeated_targets_before_staging() {
         let fixture = Fixture::new();
         let locked = LockedProject::open(&fixture.0, false).unwrap();

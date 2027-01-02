@@ -201,3 +201,27 @@ fn top_level_help_lists_all_public_commands() {
     }
     assert!(text.contains("comic-sol skill --help"));
 }
+
+#[test]
+fn documented_error_categories_match_the_native_contract() {
+    let source = include_str!("../src/contract.rs");
+    let docs = include_str!("../../../docs/structured-errors.md");
+    let pattern = regex::Regex::new(r#""(CS-[A-Z]+-[0-9]+)",\s*"([^"]+)""#).unwrap();
+    let expected: std::collections::BTreeMap<_, _> = pattern
+        .captures_iter(source)
+        .map(|m| (m[1].to_owned(), m[2].to_owned()))
+        .collect();
+    assert!(!expected.is_empty());
+    let actual: std::collections::BTreeMap<_, _> = docs
+        .lines()
+        .filter(|l| l.starts_with("| `CS-"))
+        .map(|line| {
+            let mut fields = line.split('`');
+            (
+                fields.nth(1).unwrap().to_owned(),
+                fields.nth(1).unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(actual, expected);
+}

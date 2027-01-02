@@ -55,7 +55,10 @@ the host after the container exits. Mount only directories the job needs.
 ## Contact
 
 GitHub issues are public. Keep credentials, private stories, generated art
-and identifying details out of reports.
+and identifying details out of reports. Never attach project archives,
+raw provider responses, private paths or logs containing story text.
+See the [opt-in dogfood guide](docs/dogfood.md) for the fields included
+in a consented report.
 
 For support or privacy questions, open an issue at
 [github.com/wenn-id/comicsol/issues](https://github.com/wenn-id/comicsol/issues).

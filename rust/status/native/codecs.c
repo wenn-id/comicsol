@@ -72,7 +72,13 @@ static void fail_jpeg(j_common_ptr jpeg) {
 }
 
 static void quiet_jpeg(j_common_ptr jpeg) {
-    if (jpeg->err->msg_code == JWRN_JPEG_EOF) {
+    (void)jpeg;
+}
+
+static void check_jpeg_scan(j_common_ptr jpeg, int level) {
+    int code = jpeg->err->msg_code;
+    if (level < 0 && (code == JWRN_JPEG_EOF || code == JWRN_HIT_MARKER
+                     || code == JWRN_HUFF_BAD_CODE)) {
         fail_jpeg(jpeg);
     }
 }
@@ -151,6 +157,7 @@ int cs_jpeg_decode(const unsigned char *data, size_t len, unsigned width, unsign
         free(job);
         return 0;
     }
+    error.manager.emit_message = check_jpeg_scan;
     jpeg_create_decompress(&job->jpeg);
     jpeg_mem_src(&job->jpeg, data, (unsigned long)len);
     jpeg_read_header(&job->jpeg, TRUE);

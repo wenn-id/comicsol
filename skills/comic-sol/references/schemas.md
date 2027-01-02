@@ -781,8 +781,7 @@ through the project transaction. `--localized-edit` states that the detected cap
 edit a bounded part of an existing raster; omitting it plans a full regeneration for every
 repair. `--panel PANEL_ID` prints the same decision for one panel as provider-neutral plain
 text. Re-running `--plan` on an unchanged project rewrites byte-identical content. The plan
-is provenance rather than a manifest `artifacts` descriptor, so `project.json` keeps schema
-version `1.0`.
+records repair provenance without changing the project schema version.
 
 `panels` carries one entry per reviewed panel, in storyboard page and reading order. A
 panel with no QA record has not been reviewed and therefore carries no entry; a record that
@@ -1016,30 +1015,16 @@ bound to the artifacts inspected by the record. `normalization_sha256s` is bound
 `clean.size` defines the pixel space every balloon verdict is measured in, so
 re-normalizing a panel makes the record stale even when the page image is unchanged.
 
-Page-QA construction snapshots every bound artifact exactly once: JSON digests cover the
-same bytes that were parsed, and the page digest and dimensions come from the same raster
-buffer. `_page_bindings()` only projects that snapshot and performs no later filesystem
-reads. `publish_page_quality_record()` holds `ProjectLock` across both derivation and
-atomic publication, so no serialized composition or lettering operation can replace an
-artifact between the verdicts and the record that binds them. Callers that intentionally
-separate `build_page_quality_record()` from `write_page_quality_record()` get a lock around
-each call, not across the gap; they must instead use the combined publisher or hold an
-outer `ProjectLock`. `migrate_page_quality_record()` provides the same guarantee through
-its `ProjectTransaction`. All of these lock acquisitions are safe inside an existing
-project operation because `ProjectLock` is reentrant per thread.
+The native page-QA publisher reads each bound artifact under the project lock.
+It calculates JSON digests from the bytes it parses and reads page dimensions
+and the page digest from the same raster buffer. The caller holds a single
+`LockedProject` through construction and journaled publication. The migration
+path uses the same lock and transaction mechanism. Pass the existing handle
+to locked helpers. Acquiring a second lock can time out.
 
-`validate_page_quality()` is deliberately a lock-free, read-only diagnostic. For semantic
-comparisons it collects each parsed value and its digest from the same artifact read, but
-it does not contend for the write lock with the operation it may be diagnosing. Without
-an outer lock, the complete cross-artifact view may span writer generations and the
-earlier field-specific digest checks may observe a different moment than the semantic
-pass. A standalone validation run concurrent with composition or lettering is therefore
-advisory and must be re-run after that operation finishes. Finalization is authoritative
-because `finalize_project()` invokes page-QA validation while already holding
-`ProjectLock`; any other caller may establish the same serialized guarantee with an outer
-lock. Per-artifact failures remain field-specific, so stale page, composition-cache,
-storyboard, lettering, and normalization bindings identify the exact evidence that must
-be regenerated.
+Validation checks page, composition-cache, storyboard, lettering and
+normalization bindings separately. Finalization verifies the current records
+while holding the project lock.
 
 An error-level failed check selects `regenerate`; otherwise any check whose result or severity
 is `warning` selects `accept-warning` and places its evidence, in check order, in

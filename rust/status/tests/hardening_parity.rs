@@ -159,6 +159,14 @@ fn error_taxonomy_normalization_modes_and_doctor_shaping() {
     let cov = s.ok(&["skill", "font-coverage"]);
     assert!(cov.is_object());
     assert_eq!(cov["kind"], "font-coverage-inventory");
+    assert_eq!(cov["schema_version"], "1.0");
+    for (role, name) in [
+        ("regular", "ComicNeue-Regular.ttf"),
+        ("bold", "ComicNeue-Bold.ttf"),
+        ("fallback", "NotoSans-Regular.ttf"),
+    ] {
+        assert_eq!(cov["fonts"][role]["font_id"], name);
+    }
     assert_eq!(
         cov["summary"]["bundled_target_scripts"],
         json!(["latin", "greek", "cyrillic"])

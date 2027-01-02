@@ -213,3 +213,21 @@ fn mcp_rejects_links_and_keeps_schema() {
     assert!(!outside.join(".comic-sol.lock").exists());
     assert_eq!(fs::read(doc).unwrap(), b"{}");
 }
+
+#[test]
+fn unsupported_client_repair_does_not_create_config() {
+    let s = Sandbox::new("unsupported-client");
+    let outcome = s.invoke(
+        &[
+            "repair",
+            "--client",
+            "hermes",
+            "--output-root",
+            s.0.to_str().unwrap(),
+        ],
+        None,
+        false,
+    );
+    assert_eq!(outcome["error"]["code"], "CS-INSTALL-002");
+    assert!(!s.0.join("home/.hermes").exists());
+}

@@ -706,8 +706,10 @@ fn fallback_sfx_with_spaces_and_unsupported_shaping() {
         draw_text(&mut canvas, &fonts, &layout, size, 400., 100., "sfx").unwrap();
         assert!(canvas.pixels().any(|pixel| pixel[0] < 128));
     }
-    let err = fonts
-        .preflight(&[serde_json::json!({"id":"line","kind":"dialogue","content":"مرحبا"})])
-        .unwrap_err();
-    assert_eq!(err.code(), "CS-FONT-001");
+    for content in ["مرحبا", "\u{301}", "a\u{301}\u{302}", "\u{10ffff}"] {
+        let err = fonts
+            .preflight(&[serde_json::json!({"id":"line","kind":"dialogue","content":content})])
+            .unwrap_err();
+        assert_eq!(err.code(), "CS-FONT-001");
+    }
 }

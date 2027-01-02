@@ -623,6 +623,7 @@ impl StudioGateway {
         let prepared = handoff::prepare_locked(&locked)?;
         let (inspection, bindings) = handoff::inspect_with_bindings_locked(root)?;
         let mut ready_requests = Vec::new();
+        let mut remaining = contract::MAX_JSON_BYTES;
         for descriptor in items(&inspection["jobs"]) {
             if descriptor["status"] != "ready" {
                 continue;
@@ -640,7 +641,7 @@ impl StudioGateway {
                 .as_str()
                 .ok_or_else(|| Error::invalid("generation job identity is invalid"))?;
             let prompt_bytes =
-                read_contained_bytes(root, prompt_path, contract::MAX_JSON_BYTES as u64)?;
+                read_contained_bytes(root, prompt_path, MAX_SOURCE_BYTES.min(remaining) as u64)?;
             let prompt = std::str::from_utf8(&prompt_bytes)
                 .map_err(|_| Error::invalid("generation prompt must be UTF-8"))?;
             let refs = items(&job["references"]);
@@ -670,7 +671,7 @@ impl StudioGateway {
                 .as_ref()
                 .and_then(|b| b["locked_scope_sha256"].as_str())
                 .unwrap_or_default();
-            ready_requests.push(json!({
+            let request = json!({
                 "job_id": job_id,
                 "subject_kind": job["subject_kind"],
                 "subject_id": job["subject_id"],
@@ -681,11 +682,15 @@ impl StudioGateway {
                 "required_capabilities": caps,
                 "job_sha256": job_sha,
                 "locked_scope_sha256": scope_sha,
-            }));
+            });
+            remaining = remaining
+                .checked_sub(manifest::compact(&request).len() + 1)
+                .ok_or_else(|| Error::limit("the embedded generation request limit"))?;
+            ready_requests.push(request);
         }
         let snap = snapshot_from_root(root, &leaf)?;
         let state = engine_state_digest(root)?;
-        Ok(json!({
+        let response = json!({
             "changed": prepared["changed"],
             "prepared": prepared,
             "inspection": inspection,
@@ -693,7 +698,11 @@ impl StudioGateway {
             "ready_requests": ready_requests,
             "snapshot": snap,
             "engine_state": state,
-        }))
+        });
+        if manifest::compact(&response).len() > contract::MAX_JSON_BYTES {
+            return Err(Error::limit("the Studio handoff response limit"));
+        }
+        Ok(response)
     }
 
     fn handoff_inspect(&self, params: &Value) -> Result<Value> {
@@ -1423,13 +1432,14 @@ impl StudioGateway {
             loop {
                 match archive::export_locked_to_dir(&locked, &leaf, &export_dir, &filename) {
                     Ok(_) => break,
-                    Err(e) if e.is_exists() => {}
+                    Err(e) if e.is_exists() && seq <= MAX_FILES as u32 => {}
+                    Err(e) if e.is_exists() => {
+                        return Err(Error::limit("archive filename attempts"));
+                    }
                     Err(e) => return Err(e),
                 }
                 filename = format!("{stem}-{seq}{}", archive::SUFFIX);
-                seq = seq
-                    .checked_add(1)
-                    .ok_or_else(|| Error::limit("archive filename attempts"))?;
+                seq += 1;
             }
             let archive_file =
                 project_fs::open_file(&export_dir, Path::new(&filename), false, false)?;

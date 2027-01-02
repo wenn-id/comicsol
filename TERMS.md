@@ -40,7 +40,7 @@ governed by their own terms and policies.
 
 ## Safe use
 
-Review generated work before publication. Follow applicable laws, provider
+Generated work may contain errors or unsafe content. Review it before publication. Follow applicable laws, provider
 safety requirements and the rights of people depicted in the work.
 
 ## Disclaimer
