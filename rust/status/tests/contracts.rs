@@ -68,7 +68,7 @@ fn catalog_and_byte_bindings() {
             assert_eq!(state["artifacts"][key]["path"], path);
             assert_eq!(
                 state["artifacts"][key]["sha256"],
-                format!("{:x}", Sha256::digest(&bytes))
+                hex::encode(Sha256::digest(&bytes))
             );
         }
         let cache = read(dir.join("logs/stage-cache.json"));
