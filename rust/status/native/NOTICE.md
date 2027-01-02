@@ -20,11 +20,11 @@ trees used to build this artifact follow this summary.
   C drawing, polygon, ellipse, and optional FriBiDi dynamic-loading shim
   routines; no CPython interpreter, headers, or Python runtime is linked or
   required.
-- **zlib 1.3.1** (prefixed for deterministic handoff ZIP compression):
+- **zlib 1.4** (prefixed for deterministic handoff ZIP compression):
   Distributed under the zlib License.
 - **zlib-ng 2.3.3** (statically linked on Windows and macOS): Distributed under
   the zlib License.
-- **HarfBuzz 14.5.0** (statically linked on Linux for complex text shaping):
+- **HarfBuzz 15.2.0** (statically linked on Linux for complex text shaping):
   Distributed under the MIT-Old-Style License.
 - **Raqm 0.11.0** (bundled from Pillow's `thirdparty/raqm` on Linux for complex
   text shaping): Distributed under the MIT License.

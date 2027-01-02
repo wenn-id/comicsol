@@ -48,8 +48,8 @@ app="rust/status/target/release/comic-sol"
   guards against intervening newer work, append suffix guards, `writes-resumed`
   protection, and quarantine (`journal.quarantined*.json`) of unsafe journals.
 - **Native raster backend**: FreeType 2.14.3 (FTL), libjpeg-turbo 3.2.0, Pillow
-  13.0.0 standalone C drawing routines, prefixed zlib 1.3.1, zlib-ng 2.3.3
-  (Windows/macOS), and HarfBuzz 14.5.0 + Raqm 0.11.0 (Linux, with optional
+  13.0.0 standalone C drawing routines, prefixed zlib 1.4, zlib-ng 2.3.3
+  (Windows/macOS), and HarfBuzz 15.2.0 + Raqm 0.11.0 (Linux, with optional
   dynamic `libfribidi.so.0`). `doctor` reports `raster.details.shaping` as
   `"raqm"` or `"basic"`.
 

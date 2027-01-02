@@ -44,8 +44,8 @@ workflow.
   verified PDF export.
 - **Native C/C++ raster stack ([`rust/status/native/NOTICE.md`](rust/status/native/NOTICE.md))**:
   links FreeType 2.14.3 (FTL), libjpeg-turbo 3.2.0, Pillow 13.0.0 standalone C
-  drawing routines, prefixed zlib 1.3.1, zlib-ng 2.3.3 (Windows/macOS), and
-  HarfBuzz 14.5.0 + Raqm 0.11.0 (Linux). **Zero Python interpreter, CPython
+  drawing routines, prefixed zlib 1.4, zlib-ng 2.3.3 (Windows/macOS), and
+  HarfBuzz 15.2.0 + Raqm 0.11.0 (Linux). **Zero Python interpreter, CPython
   headers, wheels, or Python packages are required at runtime.**
 
 ## Documentation

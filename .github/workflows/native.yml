@@ -177,6 +177,10 @@ jobs:
       - name: Trace native codec compilation
         if: matrix.mode == 'manual'
         working-directory: rust/status
+        # CMake downloads third-party sources into OUT_DIR. Trace the full
+        # build while keeping those dependencies outside the source checkout.
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/native-codeql
         run: cargo build --release --locked --bin comic-sol
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
         with:

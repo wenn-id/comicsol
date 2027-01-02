@@ -237,15 +237,15 @@ fn main() {
         (
             "ARCHIVE_ZLIB",
             "zlib",
-            "1.3.1",
-            "pkg:generic/zlib@1.3.1",
+            "1.4",
+            "pkg:generic/zlib@1.4",
             json!([{"license": {"id": "Zlib"}}]),
         ),
         (
             "HARFBUZZ",
             "harfbuzz",
-            "14.5.0",
-            "pkg:generic/harfbuzz@14.5.0",
+            "15.2.0",
+            "pkg:generic/harfbuzz@15.2.0",
             json!([{"license": {"id": "MIT-Old-Style"}}]),
         ),
         (
