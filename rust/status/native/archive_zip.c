@@ -11,7 +11,7 @@ int cs_zip_deflate(const unsigned char *data, unsigned len, Buffer *out) {
         return 0;
     }
     unsigned long bound = deflateBound(&stream, len);
-    unsigned char *buffer = bound <= UINT_MAX ? malloc(bound) : NULL;
+    unsigned char *buffer = (bound >= len && bound <= UINT_MAX) ? malloc(bound) : NULL;
     if (!buffer) {
         deflateEnd(&stream);
         return 0;

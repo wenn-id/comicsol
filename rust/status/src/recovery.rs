@@ -3,7 +3,7 @@ pub use publish::{Change, publish};
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -12,16 +12,22 @@ use cap_primitives::fs as cap;
 use serde_json::Value;
 
 use crate::error::{Error, Result, contract};
+use crate::validation::is_sha256;
 use crate::{manifest, project_fs};
 
 enum Undo {
     Replace {
         path: PathBuf,
+        raw_path: String,
         backup: Option<OsString>,
+        backup_sha256: Option<String>,
+        staged_sha256: Option<String>,
         corroboration: Vec<OsString>,
     },
     Append {
         path: PathBuf,
+        raw_path: String,
+        payload: Vec<u8>,
         original: Option<AppendState>,
     },
 }
@@ -32,7 +38,59 @@ struct AppendState {
     tail: Vec<u8>,
 }
 
-pub fn recover(root: &File, _lock: &project_fs::ProjectLock) -> Result<()> {
+struct RecoveryErrors {
+    messages: Vec<String>,
+    has_limit: bool,
+    has_boundary: bool,
+}
+
+impl RecoveryErrors {
+    fn new() -> Self {
+        Self {
+            messages: Vec::new(),
+            has_limit: false,
+            has_boundary: false,
+        }
+    }
+
+    fn push(&mut self, error: Error, context: &str) {
+        if error.code() == "CS-SEC-002" {
+            self.has_limit = true;
+        } else if error.code() == "CS-SEC-001" {
+            self.has_boundary = true;
+        }
+        let detail = error.detail().unwrap_or(error.exception());
+        self.messages.push(format!("{context}: {detail}"));
+    }
+
+    fn push_msg(&mut self, message: String) {
+        self.messages.push(message);
+    }
+
+    fn finish(self) -> Result<()> {
+        if self.messages.is_empty() {
+            return Ok(());
+        }
+        let summary = self.messages.join("; ");
+        if self.has_limit {
+            Err(Error::limit(summary))
+        } else if self.has_boundary {
+            Err(Error::boundary(&format!("security-error: {summary}")))
+        } else {
+            Err(Error::invalid(summary))
+        }
+    }
+}
+
+pub fn recover(root: &File, lock: &project_fs::ProjectLock) -> Result<()> {
+    recover_strict(root, lock, false)
+}
+
+pub fn recover_strict(
+    root: &File,
+    _lock: &project_fs::ProjectLock,
+    reject_quarantine: bool,
+) -> Result<()> {
     let path = Path::new("logs/transactions");
     let Some((logs, name)) = project_fs::target(root, path, false)? else {
         return Ok(());
@@ -50,71 +108,156 @@ pub fn recover(root: &File, _lock: &project_fs::ProjectLock) -> Result<()> {
             (id.to_string() == name).then_some(id)
         })
         .collect();
-    ids.sort_unstable();
+    // Roll back newest-first so each journal restores the state captured by the previous one.
+    ids.sort_unstable_by(|a, b| b.cmp(a));
+    let mut aggregate = RecoveryErrors::new();
     for id in ids {
         let name = id.to_string();
         let path = Path::new(&name);
-        let Ok(dir) = project_fs::open_dir(&transactions, path) else {
-            continue;
+        let dir = match project_fs::metadata(&transactions, path) {
+            Ok(Some(meta)) if meta.is_dir() => match project_fs::open_dir(&transactions, path) {
+                Ok(dir) => dir,
+                Err(error) => {
+                    aggregate.push(error, &format!("transaction {name}"));
+                    continue;
+                }
+            },
+            Ok(None) => continue,
+            Ok(Some(_)) => {
+                if reject_quarantine {
+                    aggregate.push_msg(format!(
+                        "transaction {name}: journal directory is not a regular directory"
+                    ));
+                }
+                continue;
+            }
+            Err(error) => {
+                aggregate.push(error, &format!("transaction {name}"));
+                continue;
+            }
         };
-        if recover_one(root, &dir, &name)? {
-            drop(dir);
-            let _ = cap::remove_dir(&transactions, path);
-            project_fs::sync_directory(&transactions)?;
+        if reject_quarantine && has_quarantined(&dir)? {
+            aggregate.push_msg(format!(
+                "transaction {name}: resolve quarantined journal before export"
+            ));
+            continue;
+        }
+        match recover_one(root, &dir, &name) {
+            Ok(true) => {
+                drop(dir);
+                let _ = cap::remove_dir(&transactions, path);
+                if let Err(error) = project_fs::sync_directory(&transactions) {
+                    aggregate.push(error.into(), &format!("transaction {name} cleanup sync"));
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                aggregate.push(error, &format!("transaction {name}"));
+            }
         }
     }
+    aggregate.finish()
+}
+
+fn has_quarantined(dir: &File) -> Result<bool> {
+    Ok(project_fs::names(dir)?.iter().any(|child| {
+        child
+            .to_str()
+            .is_some_and(|name| name.starts_with("journal.quarantined") && name.ends_with(".json"))
+    }))
+}
+
+fn quarantine_journal(dir: &File) -> Result<()> {
+    let mut candidate = String::from("journal.quarantined.json");
+    let mut suffix = 2u64;
+    while project_fs::entry_exists(dir, Path::new(&candidate))? {
+        candidate = format!("journal.quarantined-{suffix}.json");
+        suffix += 1;
+    }
+    cap::rename(dir, Path::new("journal.json"), dir, Path::new(&candidate))?;
+    project_fs::sync_directory(dir)?;
     Ok(())
 }
 
 fn recover_one(root: &File, dir: &File, id: &str) -> Result<bool> {
     let filename = Path::new("journal.json");
-    let journal = match project_fs::metadata(dir, filename) {
-        Ok(Some(meta)) if meta.is_file() => manifest::read_journal(dir).ok(),
-        Ok(None) => return discard_unpublished(dir),
-        _ => None,
+    match cap::stat(dir, filename, cap::FollowSymlinks::No) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return discard_unpublished(dir),
+        Err(error) => return Err(error.into()),
+        Ok(meta) => {
+            #[cfg(windows)]
+            let reparse = {
+                use cap_primitives::fs::MetadataExt;
+                use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+                meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            };
+            #[cfg(not(windows))]
+            let reparse = false;
+            if reparse || meta.is_symlink() || !meta.is_file() {
+                quarantine_journal(dir)?;
+                return Err(Error::boundary(
+                    "journal.json is not a regular file; refusing to act on it",
+                ));
+            }
+        }
+    }
+    let journal = match manifest::read_journal(dir) {
+        Ok(value) => value,
+        Err(error) => {
+            quarantine_journal(dir)?;
+            return Err(error);
+        }
     };
-    let Some(journal) = journal else {
-        return Ok(false);
-    };
-    let Some(entries) = journal.get("targets").and_then(Value::as_array) else {
-        return Ok(false);
-    };
+    if !journal.is_object() {
+        quarantine_journal(dir)?;
+        return Err(Error::invalid("journal is not an object"));
+    }
     if let Some(version) = journal.get("schema_version")
         && version.as_str() != Some(contract::JOURNAL_SCHEMA_VERSION)
     {
-        return Ok(false);
+        quarantine_journal(dir)?;
+        return Err(Error::invalid("unsupported journal schema_version"));
     }
-    let writes_resumed =
-        project_fs::metadata(dir, Path::new("writes-resumed"))?.is_some();
+    let Some(entries) = journal.get("targets").and_then(Value::as_array) else {
+        quarantine_journal(dir)?;
+        return Err(Error::invalid("journal targets is not a list"));
+    };
+    let writes_resumed = project_fs::metadata(dir, Path::new("writes-resumed"))?.is_some();
     match journal.get("phase").and_then(Value::as_str) {
-        // Only `publishing` replays undo, matching Python recovery:
-        // `staging` published nothing and `rolled_back`/`committed` are
-        // terminal, so those journals are only cleaned up below. A
-        // writes-resumed marker means project writes resumed beside a
-        // quarantined journal; native recovery has no digest guards to
-        // prove replay is a no-op, so it leaves the journal untouched
-        // for manual reconciliation instead of undoing newer work.
-        Some("publishing") if !writes_resumed => {
-            if entries.iter().any(|entry| {
-                !entry.get("path").is_some_and(Value::is_string)
-                    || !matches!(entry.get("operation"), None | Some(Value::Null))
-                        && entry.get("operation").and_then(Value::as_str) != Some("append")
-            }) {
-                return Ok(false);
-            }
-            let plan = entries
+        Some("publishing") => {
+            let plan = match entries
                 .iter()
                 .map(|entry| undo_for(entry, id))
-                .collect::<Result<Vec<_>>>()?;
+                .collect::<Result<Vec<_>>>()
+            {
+                Ok(plan) => plan,
+                Err(error) => {
+                    quarantine_journal(dir)?;
+                    return Err(error);
+                }
+            };
             for undo in &plan {
-                undo.check(root, dir)?;
+                if let Err(error) = undo.check(root, dir) {
+                    quarantine_journal(dir)?;
+                    return Err(error);
+                }
             }
+            let mut rollback_errors = RecoveryErrors::new();
             for undo in plan.iter().rev() {
-                undo.run(root, dir)?;
+                if let Err(error) = undo.run(root, dir, writes_resumed) {
+                    rollback_errors.push(error, &format!("target {}", undo.raw_path()));
+                }
+            }
+            if let Err(error) = rollback_errors.finish() {
+                quarantine_journal(dir)?;
+                return Err(error);
             }
         }
         Some("staging" | "rolled_back" | "committed") => {}
-        _ => return Ok(false),
+        _ => {
+            quarantine_journal(dir)?;
+            return Err(Error::invalid("journal has unknown phase"));
+        }
     }
     for child in project_fs::names(dir)? {
         if child != filename.as_os_str() {
@@ -147,32 +290,50 @@ fn discard_unpublished(dir: &File) -> Result<bool> {
     Ok(only_temps)
 }
 
-fn undo_for(entry: &Value, id: &str) -> Result<Undo> {
-    let malformed = || Error::invalid("transaction journal entry is invalid");
-    let path = project_fs::relative_path(entry["path"].as_str().ok_or_else(malformed)?)?;
+fn protected(path: &Path) -> bool {
     let parts: Vec<_> = path
         .components()
         .map(|part| part.as_os_str().to_string_lossy())
         .collect();
-    if parts[0].eq_ignore_ascii_case(project_fs::LOCK_NAME)
+    parts[0].eq_ignore_ascii_case(project_fs::LOCK_NAME)
         || (parts.len() >= 2
             && parts[0].eq_ignore_ascii_case("logs")
             && parts[1].eq_ignore_ascii_case("transactions"))
+}
+
+fn undo_for(entry: &Value, id: &str) -> Result<Undo> {
+    let malformed = || Error::invalid("transaction journal entry is invalid");
+    if !entry.is_object() {
+        return Err(malformed());
+    }
+    let operation = entry.get("operation");
+    if !matches!(operation, None | Some(Value::Null))
+        && operation.and_then(Value::as_str) != Some("append")
     {
+        return Err(malformed());
+    }
+    let raw_path = entry["path"].as_str().ok_or_else(malformed)?.to_owned();
+    let path = project_fs::relative_path(&raw_path)?;
+    if protected(&path) {
         return Err(Error::boundary(
             "security-error: recovery target is protected",
         ));
     }
-    if entry["operation"].as_str() == Some("append") {
-        let original = if entry["original_exists"].as_bool().ok_or_else(malformed)? {
-            let size = entry["original_size"].as_u64().ok_or_else(malformed)?;
-            let repair_size = entry["repair_size"].as_u64().ok_or_else(malformed)?;
-            let encoded = entry
-                .get("original_tail")
-                .map(Value::as_str)
-                .unwrap_or(Some(""))
-                .ok_or_else(malformed)?;
-            let tail = STANDARD.decode(encoded).map_err(|_| malformed())?;
+    if operation.and_then(Value::as_str) == Some("append") {
+        let original_exists = entry["original_exists"].as_bool().ok_or_else(malformed)?;
+        let size = entry["original_size"].as_u64().ok_or_else(malformed)?;
+        let repair_size = entry["repair_size"].as_u64().ok_or_else(malformed)?;
+        let encoded_tail = entry
+            .get("original_tail")
+            .and_then(Value::as_str)
+            .ok_or_else(malformed)?;
+        let encoded_payload = entry
+            .get("payload")
+            .and_then(Value::as_str)
+            .ok_or_else(malformed)?;
+        let tail = STANDARD.decode(encoded_tail).map_err(|_| malformed())?;
+        let payload = STANDARD.decode(encoded_payload).map_err(|_| malformed())?;
+        let original = if original_exists {
             if size.checked_sub(repair_size) != Some(tail.len() as u64) {
                 return Err(malformed());
             }
@@ -182,14 +343,38 @@ fn undo_for(entry: &Value, id: &str) -> Result<Undo> {
                 tail,
             })
         } else {
+            if size != 0 || repair_size != 0 || !tail.is_empty() {
+                return Err(malformed());
+            }
             None
         };
-        return Ok(Undo::Append { path, original });
+        return Ok(Undo::Append {
+            path,
+            raw_path,
+            payload,
+            original,
+        });
     }
-    let member = |field: &str, prefix: &str| -> Result<Option<OsString>> {
+    // Require explicit `backup` and `staged` fields; omitted `backup` must never mean delete.
+    if entry.get("backup").is_none() || entry.get("staged").is_none() {
+        return Err(malformed());
+    }
+    let member = |field: &str, prefix: &str, required: bool| -> Result<Option<OsString>> {
         match entry.get(field) {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::String(name)) if name.is_empty() => Ok(None),
+            None | Some(Value::Null) => {
+                if required {
+                    Err(malformed())
+                } else {
+                    Ok(None)
+                }
+            }
+            Some(Value::String(name)) if name.is_empty() => {
+                if required {
+                    Err(malformed())
+                } else {
+                    Ok(None)
+                }
+            }
             Some(Value::String(name)) => {
                 let name = project_fs::relative_path(name)?;
                 let base = Path::new("logs/transactions").join(id);
@@ -198,39 +383,64 @@ fn undo_for(entry: &Value, id: &str) -> Result<Undo> {
                     .ok()
                     .and_then(Path::file_name)
                     .filter(|_| name.components().count() == 4)
-                    .filter(|name| {
-                        name.to_str()
-                            .is_some_and(|name| name.starts_with(prefix))
-                    })
+                    .filter(|name| name.to_str().is_some_and(|name| name.starts_with(prefix)))
                     .ok_or_else(|| {
-                        Error::boundary(
-                            "security-error: recovery file is outside its transaction",
-                        )
+                        Error::boundary("security-error: recovery file is outside its transaction")
                     })?;
                 Ok(Some(file.to_owned()))
             }
             _ => Err(malformed()),
         }
     };
-    let backup = member("backup", "backup-")?;
-    // A create-undo needs corroboration that survives publication moving
-    // the staged file into place: the staged file itself (not yet
-    // published) or the independent evidence copy both writers now keep.
-    let corroboration = [member("staged", "staged-")?, member("evidence", "evidence-")?]
-        .into_iter()
-        .flatten()
-        .collect();
+    let digest_field = |field: &str| -> Result<Option<String>> {
+        match entry.get(field) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) if is_sha256(text) => Ok(Some(text.clone())),
+            _ => Err(malformed()),
+        }
+    };
+    let backup = member("backup", "backup-", false)?;
+    let staged = member("staged", "staged-", true)?;
+    let evidence = member("evidence", "evidence-", false)?;
+    let backup_sha256 = digest_field("backup_sha256")?;
+    let staged_sha256 = digest_field("staged_sha256")?;
+    let corroboration = [staged, evidence].into_iter().flatten().collect();
     Ok(Undo::Replace {
         path,
+        raw_path,
         backup,
+        backup_sha256,
+        staged_sha256,
         corroboration,
     })
+}
+
+fn hash_file_in(dir: &File, name: &Path) -> Result<String> {
+    let file = project_fs::open_file(dir, name, false, false)?;
+    Ok(crate::validation::terminal::sha256(file)?)
+}
+
+fn hash_target(root: &File, path: &Path) -> Result<Option<String>> {
+    let Some((parent, name)) = project_fs::target(root, path, false)? else {
+        return Ok(None);
+    };
+    let name = Path::new(name);
+    if project_fs::metadata(&parent, name)?.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(hash_file_in(&parent, name)?))
 }
 
 impl Undo {
     fn path(&self) -> &Path {
         match self {
             Self::Replace { path, .. } | Self::Append { path, .. } => path,
+        }
+    }
+
+    fn raw_path(&self) -> &str {
+        match self {
+            Self::Replace { raw_path, .. } | Self::Append { raw_path, .. } => raw_path,
         }
     }
 
@@ -248,16 +458,60 @@ impl Undo {
         Ok(())
     }
 
-    fn run(&self, root: &File, tx: &File) -> Result<()> {
+    fn run(&self, root: &File, tx: &File, writes_resumed: bool) -> Result<()> {
         match self {
             Self::Replace {
                 path,
                 backup: Some(backup),
+                backup_sha256,
+                staged_sha256,
                 ..
             } => {
-                let backup = Path::new(backup);
-                if !project_fs::metadata(tx, backup)?.is_some_and(|metadata| metadata.is_file()) {
+                let current_sha = hash_target(root, path)?;
+                if let Some(expected_backup) = backup_sha256.as_deref()
+                    && current_sha.as_deref() == Some(expected_backup)
+                {
+                    // Already restored; replay is a no-op.
                     return Ok(());
+                }
+                let backup = Path::new(backup);
+                let backup_meta = project_fs::metadata(tx, backup)?;
+                let Some(backup_meta) = backup_meta else {
+                    if backup_sha256.is_none() && !writes_resumed {
+                        // Legacy journal: already restored by an earlier rollback attempt.
+                        return Ok(());
+                    }
+                    return Err(Error::invalid(
+                        "recovery backup is missing and target does not hold original bytes",
+                    ));
+                };
+                if !backup_meta.is_file() {
+                    return Err(Error::invalid("recovery backup is not a regular file"));
+                }
+                let actual_backup_sha = hash_file_in(tx, backup)?;
+                if let Some(expected_backup) = backup_sha256.as_deref()
+                    && actual_backup_sha != expected_backup
+                {
+                    return Err(Error::invalid(
+                        "recovery backup does not match its recorded digest",
+                    ));
+                }
+                if writes_resumed {
+                    if current_sha.as_deref() == Some(actual_backup_sha.as_str()) {
+                        return Ok(());
+                    }
+                    return Err(Error::invalid(
+                        "recovery target cannot be rolled back after writes resumed beside quarantined journal",
+                    ));
+                }
+                if let (Some(current), Some(expected_staged)) =
+                    (current_sha.as_deref(), staged_sha256.as_deref())
+                    && current != expected_staged
+                    && current != actual_backup_sha
+                {
+                    return Err(Error::invalid(
+                        "recovery target changed since the transaction; refusing to roll back over newer work",
+                    ));
                 }
                 let (parent, name) =
                     project_fs::target(root, path, true)?.expect("creation allows missing parents");
@@ -267,15 +521,43 @@ impl Undo {
             }
             Self::Append {
                 path,
+                payload,
                 original: Some(original),
+                ..
             } => {
                 let Some((parent, name)) = project_fs::target(root, path, false)? else {
-                    return Err(io::Error::from(io::ErrorKind::NotFound).into());
+                    return Err(Error::invalid(
+                        "append journal target is missing; refusing to recreate it",
+                    ));
                 };
                 let mut file = project_fs::open_file(&parent, Path::new(name), true, false)?;
-                if file.metadata()?.len() < original.repair_size {
+                let len = file.metadata()?.len();
+                if len < original.repair_size {
                     return Err(Error::invalid(
                         "append journal refers to a missing log prefix",
+                    ));
+                }
+                let suffix_size = len - original.repair_size;
+                let max_expected = payload.len().max(original.tail.len()) as u64;
+                if suffix_size > max_expected {
+                    return Err(Error::invalid(
+                        "append target changed since the transaction; refusing to roll back over newer work",
+                    ));
+                }
+                file.seek(SeekFrom::Start(original.repair_size))?;
+                let mut suffix = vec![0u8; suffix_size as usize];
+                file.read_exact(&mut suffix)?;
+                if writes_resumed {
+                    if suffix == original.tail {
+                        return Ok(());
+                    }
+                    return Err(Error::invalid(
+                        "append target cannot be rolled back after writes resumed beside quarantined journal",
+                    ));
+                }
+                if !payload.starts_with(&suffix) && !original.tail.starts_with(&suffix) {
+                    return Err(Error::invalid(
+                        "append target changed since the transaction; refusing to roll back over newer work",
                     ));
                 }
                 file.set_len(original.repair_size)?;
@@ -288,7 +570,9 @@ impl Undo {
             Self::Replace {
                 path,
                 backup: None,
+                staged_sha256,
                 corroboration,
+                ..
             } => {
                 let Some((parent, name)) = project_fs::target(root, path, false)? else {
                     return Ok(());
@@ -297,16 +581,37 @@ impl Undo {
                 if project_fs::metadata(&parent, name)?.is_none() {
                     return Ok(());
                 }
-                // Never delete on the journal's claim alone: a supplied
-                // journal without its staged/evidence file is not proof
-                // the target is this transaction's creation.
-                let corroborated = corroboration.iter().any(|name| {
-                    project_fs::metadata(tx, Path::new(name))
-                        .is_ok_and(|metadata| metadata.is_some_and(|meta| meta.is_file()))
-                });
-                if !corroborated {
+                if writes_resumed {
+                    return Err(Error::invalid(
+                        "recovery target cannot be deleted after writes resumed beside quarantined journal",
+                    ));
+                }
+                let mut corroboration_sha = None;
+                for candidate in corroboration {
+                    let candidate_path = Path::new(candidate);
+                    if project_fs::metadata(tx, candidate_path)?.is_some_and(|meta| meta.is_file())
+                    {
+                        corroboration_sha = Some(hash_file_in(tx, candidate_path)?);
+                        break;
+                    }
+                }
+                let Some(corroboration_sha) = corroboration_sha else {
                     return Err(Error::invalid(
                         "recovery staged/evidence file is missing; refusing to delete",
+                    ));
+                };
+                if let Some(expected_staged) = staged_sha256.as_deref()
+                    && corroboration_sha != expected_staged
+                {
+                    return Err(Error::invalid(
+                        "recovery staged/evidence file does not match its recorded digest",
+                    ));
+                }
+                let expected = staged_sha256.as_deref().unwrap_or(&corroboration_sha);
+                let current = hash_file_in(&parent, name)?;
+                if current != expected {
+                    return Err(Error::invalid(
+                        "recovery target changed since the transaction; refusing to delete newer work",
                     ));
                 }
                 remove(&parent, name)?;
@@ -314,12 +619,43 @@ impl Undo {
             }
             Self::Append {
                 path,
+                payload,
                 original: None,
+                ..
             } => {
-                if let Some((parent, name)) = project_fs::target(root, path, false)? {
-                    remove(&parent, Path::new(name))?;
-                    project_fs::sync_directory(&parent)?;
+                let Some((parent, name)) = project_fs::target(root, path, false)? else {
+                    return Ok(());
+                };
+                let name = Path::new(name);
+                let Some(meta) = project_fs::metadata(&parent, name)? else {
+                    return Ok(());
+                };
+                if !meta.is_file() {
+                    return Err(Error::invalid(
+                        "transaction recovery requires a regular file",
+                    ));
                 }
+                if writes_resumed {
+                    return Err(Error::invalid(
+                        "append target cannot be deleted after writes resumed beside quarantined journal",
+                    ));
+                }
+                if meta.len() > payload.len() as u64 {
+                    return Err(Error::invalid(
+                        "append target changed since the transaction; refusing to roll back over newer work",
+                    ));
+                }
+                let file = project_fs::open_file(&parent, name, false, false)?;
+                let mut current = Vec::new();
+                file.take(payload.len() as u64 + 1)
+                    .read_to_end(&mut current)?;
+                if !payload.starts_with(&current) {
+                    return Err(Error::invalid(
+                        "append target changed since the transaction; refusing to roll back over newer work",
+                    ));
+                }
+                remove(&parent, name)?;
+                project_fs::sync_directory(&parent)?;
             }
         }
         Ok(())

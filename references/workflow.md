@@ -144,7 +144,7 @@ infers it.
 
 When the active agent has explicitly chosen the ComfyUI reference adapter for a current
 prepared handoff job, launch it with the user-supplied API workflow and explicit profile as
-documented in the [integration README](https://github.com/wenn-id/comicsol/blob/main/integrations/comfyui-local/README.md). It reads
+documented in the [archived integration README](https://github.com/wenn-id/comicsol/blob/62fbec6d242e6aca2f2fab8a74450ad79a38e8c0/integrations/comfyui-local/README.md). It reads
 exactly one `generation/jobs/<job-id>.json`, patches only mapped inputs, and returns one
 bounded local raster with sanitized metadata. Submit that raster through normal handoff
 result intake with `executor_kind=external-tool` and `executor_id=comfyui-local`.

@@ -1,4 +1,5 @@
 mod zip;
+pub(crate) use zip::MAX_TOTAL;
 
 use std::collections::BTreeMap;
 use std::env;
@@ -10,7 +11,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::error::{Error, Result, contract};
-use crate::project_fs::{self, LOCK_NAME, ProjectLock, StagedDirectory};
+use crate::project_fs::{self, LOCK_NAME, StagedDirectory};
 use crate::validation::{self, Stage, bytes_hash, is_sha256, items, keys};
 use crate::{init, manifest};
 
@@ -34,18 +35,16 @@ pub fn inspect(path: &Path) -> Result<Value> {
     }))
 }
 
-pub fn import(path: &Path, output_root: &Path) -> Result<Value> {
-    let (output_root, root) = existing_directory(output_root, "archive output root")?;
-    let mut source = open_archive(path)?;
-    let archive = verify(&mut source)?;
+pub(crate) fn import_from_file(source: &mut File, root: &File) -> Result<String> {
+    let archive = verify(source)?;
     let leaf = Path::new(&archive.id);
-    if project_fs::entry_exists(&root, leaf)
+    if project_fs::entry_exists(root, leaf)
         .map_err(|_| Error::archive("archive output root is not writable"))?
     {
         return Err(Error::archive("archive destination already exists"));
     }
-    let stage = StagedDirectory::create(&root, "handoff").map_err(extraction)?;
-    extract(&mut source, &archive, stage.file())?;
+    let stage = StagedDirectory::create(root, "handoff").map_err(extraction)?;
+    extract(source, &archive, stage.file())?;
     stage.publish(leaf).map_err(|error| {
         if error.is_exists() {
             Error::archive("archive destination already exists")
@@ -53,7 +52,98 @@ pub fn import(path: &Path, output_root: &Path) -> Result<Value> {
             Error::archive("archive directory publish failed")
         }
     })?;
-    Ok(json!({"project_id": archive.id, "project_dir": output_root.join(leaf).to_string_lossy()}))
+    Ok(archive.id)
+}
+
+fn export_recovery(error: Error) -> Error {
+    if error.code() == "CS-SEC-002" {
+        error
+    } else {
+        Error::archive("handoff project recovery failed or has quarantined journals")
+    }
+}
+
+pub(crate) fn export_locked_to_dir(
+    locked: &project_fs::LockedProject,
+    source_leaf: &str,
+    parent: &File,
+    export_name: &str,
+) -> Result<String> {
+    let source = locked.root();
+    if !export_name.ends_with(SUFFIX) {
+        return Err(Error::archive(
+            "archive output path must use the .comic-sol-handoff suffix",
+        ));
+    }
+    let name = Path::new(export_name);
+    if project_fs::entry_exists(parent, name)
+        .map_err(|_| Error::archive("archive output parent is not writable"))?
+    {
+        return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
+    }
+    locked.recover_strict().map_err(export_recovery)?;
+    valid_project(source, "handoff project is not valid")?;
+    let manifest = validation::read_value(source, "project.json")
+        .ok()
+        .flatten()
+        .ok_or_else(|| Error::archive("handoff project manifest must be an object"))?;
+    let id = project_id(&manifest["project_id"])?.to_owned();
+    if source_leaf != id {
+        return Err(Error::archive(
+            "handoff project ID does not match its directory",
+        ));
+    }
+    if manifest["handoff"]["manifest_path"] != "handoff/manifest.json" {
+        return Err(Error::archive("handoff project is not completely prepared"));
+    }
+    let members = collect(source)?;
+    let checksums: Vec<_> = members
+        .iter()
+        .map(|(path, member)| json!({"path": format!("{PREFIX}{path}"), "sha256": member.digest}))
+        .collect();
+    let checksums = manifest::compact(
+        &json!({"algorithm": "sha256", "files": checksums, "format_version": "1.0"}),
+    );
+    let format = manifest::compact(
+        &json!({"format": "comic-sol-handoff", "version": "1.0", "project_id": id}),
+    );
+    let stage = StagedDirectory::create(parent, "handoff-export").map_err(extraction)?;
+    let staged = Path::new("archive");
+    let mut output = project_fs::open_file(stage.file(), staged, true, true).map_err(extraction)?;
+    let mut writer = zip::Writer::new(&mut output);
+    writer.add(CHECKSUMS, &checksums)?;
+    writer.add(FORMAT, &format)?;
+    for (path, member) in members {
+        let payload = read_project_file(source, &path)?;
+        if payload.len() as u64 != member.size || bytes_hash(&payload) != member.digest {
+            return Err(Error::archive("handoff project changed during export"));
+        }
+        writer.add(&format!("{PREFIX}{path}"), &payload)?;
+    }
+    writer.finish()?;
+    public_file(&output)?;
+    output
+        .sync_all()
+        .map_err(|_| Error::archive("archive output cannot be synchronized"))?;
+    verify(&mut output)?;
+    drop(output);
+    project_fs::publish_noreplace(stage.file(), staged, parent, name).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            Error::from(error)
+        } else {
+            Error::archive("archive output cannot be published")
+        }
+    })?;
+    project_fs::sync_directory(parent)
+        .map_err(|_| Error::archive("archive output directory cannot be synchronized"))?;
+    Ok(id)
+}
+
+pub fn import(path: &Path, output_root: &Path) -> Result<Value> {
+    let (output_root, root) = existing_directory(output_root, "archive output root")?;
+    let mut source = open_archive(path)?;
+    let id = import_from_file(&mut source, &root)?;
+    Ok(json!({"project_id":id,"project_dir":output_root.join(&id).to_string_lossy()}))
 }
 
 pub fn export(project: &Path, path: &Path) -> Result<Value> {
@@ -73,7 +163,7 @@ pub fn export(project: &Path, path: &Path) -> Result<Value> {
     let (parent_path, _) = existing_directory(parent, "archive output parent")?;
     let (source_path, source) = existing_directory(project, "handoff project")?;
     let directory = parent_path.join(leaf);
-    let (parent, name) = project_fs::external_target_absolute(&directory, Some(&source), false)
+    let (parent, _) = project_fs::external_target_absolute(&directory, Some(&source), false)
         .map_err(|error| {
             if error.detail() == Some("output must be outside the project") {
                 Error::archive("archive output path must not be inside the source project")
@@ -81,69 +171,19 @@ pub fn export(project: &Path, path: &Path) -> Result<Value> {
                 Error::archive("archive output parent cannot be opened safely")
             }
         })?;
-    let name = Path::new(&name);
-    if project_fs::entry_exists(&parent, name)
-        .map_err(|_| Error::archive("archive output parent is not writable"))?
-    {
-        return Err(Error::archive(
-            "archive destination exists; export would clobber it",
-        ));
-    }
-    let _lock = ProjectLock::acquire(&source, Duration::from_secs(10))?;
-    valid_project(&source, "handoff project is not valid")?;
-    let manifest = validation::read_value(&source, "project.json")
-        .ok()
-        .flatten()
-        .ok_or_else(|| Error::archive("handoff project manifest must be an object"))?;
-    let id = project_id(&manifest["project_id"])?;
-    if source_path.file_name().and_then(|name| name.to_str()) != Some(id) {
-        return Err(Error::archive(
-            "handoff project ID does not match its directory",
-        ));
-    }
-    if manifest["handoff"]["manifest_path"] != "handoff/manifest.json" {
-        return Err(Error::archive("handoff project is not completely prepared"));
-    }
-    let members = collect(&source)?;
-    let checksums: Vec<_> = members
-        .iter()
-        .map(|(path, member)| json!({"path": format!("{PREFIX}{path}"), "sha256": member.digest}))
-        .collect();
-    let checksums = manifest::compact(
-        &json!({"algorithm": "sha256", "files": checksums, "format_version": "1.0"}),
-    );
-    let format = manifest::compact(
-        &json!({"format": "comic-sol-handoff", "version": "1.0", "project_id": id}),
-    );
-    let stage = StagedDirectory::create(&parent, "handoff-export").map_err(extraction)?;
-    let staged = Path::new("archive");
-    let mut output = project_fs::open_file(stage.file(), staged, true, true).map_err(extraction)?;
-    let mut writer = zip::Writer::new(&mut output);
-    writer.add(CHECKSUMS, &checksums)?;
-    writer.add(FORMAT, &format)?;
-    for (path, member) in members {
-        let payload = read_project_file(&source, &path)?;
-        if payload.len() as u64 != member.size || bytes_hash(&payload) != member.digest {
-            return Err(Error::archive("handoff project changed during export"));
-        }
-        writer.add(&format!("{PREFIX}{path}"), &payload)?;
-    }
-    writer.finish()?;
-    public_file(&output)?;
-    output
-        .sync_all()
-        .map_err(|_| Error::archive("archive output cannot be synchronized"))?;
-    verify(&mut output)?;
-    drop(output);
-    project_fs::publish_noreplace(stage.file(), staged, &parent, name).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::AlreadyExists {
+    let locked = project_fs::LockedProject::from_root(source, false, Duration::from_secs(10))
+        .map_err(export_recovery)?;
+    let source_leaf = source_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let id = export_locked_to_dir(&locked, source_leaf, &parent, leaf).map_err(|error| {
+        if error.is_exists() {
             Error::archive("archive destination exists; export would clobber it")
         } else {
-            Error::archive("archive output cannot be published")
+            error
         }
     })?;
-    project_fs::sync_directory(&parent)
-        .map_err(|_| Error::archive("archive output directory cannot be synchronized"))?;
     Ok(json!({"project_id": id, "archive_path": directory.to_string_lossy()}))
 }
 
@@ -570,6 +610,14 @@ fn read_project_file(root: &File, path: &str) -> Result<Vec<u8>> {
         .map_err(extraction)?
         .ok_or_else(|| Error::archive("handoff project changed during export"))?;
     let file = project_fs::open_file(&parent, &name, false, false).map_err(extraction)?;
+    if file
+        .metadata()
+        .map_err(|_| Error::archive("handoff project cannot be read"))?
+        .len()
+        > zip::MAX_MEMBER
+    {
+        return Err(Error::archive("archive member exceeds the member limit"));
+    }
     let mut bytes = Vec::new();
     file.take(zip::MAX_MEMBER + 1)
         .read_to_end(&mut bytes)

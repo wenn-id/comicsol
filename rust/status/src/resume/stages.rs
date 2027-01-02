@@ -19,9 +19,9 @@ const VERIFICATION: &str = "exports/pdf-verification.json";
 const GENERATED: &str = "generated-visual";
 
 pub(crate) fn cache(root: &File) -> Result<(Value, bool)> {
-    let present = match artifact(root, CACHE) {
-        Ok(file) => file.is_some(),
-        Err(error) => return Err(error),
+    let present = {
+        let file = artifact(root, CACHE)?;
+        file.is_some()
     };
     let value = if present {
         read_value(root, CACHE).ok().flatten().filter(valid_cache)
@@ -422,9 +422,10 @@ pub(crate) fn preserved_count(root: &File, project: &Value, cache: &Value) -> Re
         if !stale && stage.name == "generation" {
             stale = panel_needs_regeneration(root, project)?;
         }
-        if preserved == index && !stale {
-            preserved += 1;
+        if stale {
+            break;
         }
+        preserved += 1;
     }
     Ok(preserved)
 }
@@ -476,7 +477,7 @@ pub(crate) fn references_ready(root: &File) -> bool {
         return false;
     };
     let characters = items(&bible["characters"]);
-    !characters.is_empty()
+    bible["characters"].is_array()
         && characters.iter().all(|character| {
             character["id"].as_str().is_some_and(|id| {
                 artifact(root, &format!("references/characters/{id}.png"))

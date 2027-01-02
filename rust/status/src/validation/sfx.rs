@@ -90,7 +90,7 @@ fn flags(panel: &Value, effects: &[&Value]) -> Vec<Value> {
     if !risks.is_empty() {
         flags.push(flag("sfx-glyph-risk", risks.iter().map(|(id, _)| id.clone()),
             format!("Generated SFX uses codepoints outside the repertoire an image model letters reliably ({}).", detail(&risks)),
-            "author the effect with Latin letters, digits, and comic punctuation, or letter it with render_mode deterministic-lettering under a font policy that covers the script (letter_panels.py --font-script)"));
+            "author the effect with Latin letters, digits, and comic punctuation, or letter it with render_mode deterministic-lettering under a font policy that covers the script (comic-sol skill letter PROJECT_DIR --font-script)"));
     }
     duplicate.retain(|_, ids| ids.len() > 1);
     if !duplicate.is_empty() {

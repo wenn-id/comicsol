@@ -137,6 +137,17 @@ pub fn from_mcp(root: &File, args: &Value) -> Result<Value> {
     let title = args["title"].as_str().ok_or_else(|| {
         Error::mcp_request("title must be a non-empty string of at most 200 characters")
     })?;
+    if args
+        .get("starter")
+        .is_some_and(|v| !v.is_null() && !v.is_string())
+        || args
+            .get("request_settings")
+            .is_some_and(|v| !v.is_null() && !v.is_object())
+    {
+        return Err(Error::mcp_request(
+            "starter must be a string and request_settings must be an object",
+        ));
+    }
     let input = if let Some(starter) = args["starter"].as_str() {
         if !starter_names().any(|name| name == starter) {
             return Err(Error::mcp_request("starter must be one of"));
@@ -178,7 +189,7 @@ pub fn from_mcp(root: &File, args: &Value) -> Result<Value> {
             plan: Vec::new(),
         }
     };
-    validate_input(&input).map_err(Error::as_mcp_request)?;
+    validate_input(&input).map_err(Error::into_mcp_request)?;
     create(root, input, None)
 }
 
@@ -445,6 +456,11 @@ pub fn read_file(path: &Path, maximum: usize) -> Result<Vec<u8>> {
     let (parent, name) = project_fs::external_target(path)?;
     project_fs::metadata(&parent, Path::new(&name))?;
     let file = project_fs::open_file(&parent, Path::new(&name), false, false)?;
+    if file.metadata()?.len() > maximum as u64 {
+        return Err(Error::limit(format!(
+            "the file size limit of {maximum} bytes"
+        )));
+    }
     let mut bytes = Vec::new();
     file.take((maximum + 1) as u64).read_to_end(&mut bytes)?;
     if bytes.len() > maximum {

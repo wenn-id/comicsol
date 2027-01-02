@@ -1,0 +1,132 @@
+{
+  "bindings": {
+    "composition_cache_path": "cache/composition.json",
+    "composition_cache_sha256": "8b89933e0b7c301e16a9b5ec36c455f852086fae251fc0b17a3aa29244872572",
+    "layout_name": "two-horizontal",
+    "layout_version": "1",
+    "lettering_sha256s": [
+      "p02-01:b6f7768806f76979518965e75f94bbc8307d51f0f6e326aa0e8059bc6b308eed",
+      "p02-02:002a06831de4c9abff5c492a8a058ef66916afd02523eeb9b611e109720538ce"
+    ],
+    "normalization_sha256s": [
+      "p02-01:c21151a89b4ebd2950175655b01715c53245ee1167ad0b0f8bff72e203877241",
+      "p02-02:c61fc825005db163dd56dd9c74f6b69b3d2ed40dc94a61a32805eb85b1831a37"
+    ],
+    "page_height": 2400,
+    "page_path": "pages/page-002.png",
+    "page_sha256": "403f2a2393ef9d6fc06db33be98e33965c60bdff8a2f3a97aa2f112648d5638e",
+    "page_width": 1600,
+    "storyboard_path": "plan/storyboard.json",
+    "storyboard_sha256": "e6facb3c4414533eda08774f5c9129291fb7ee2adedaf22ee3c0b2e5cdc8737d"
+  },
+  "checks": [
+    {
+      "evidence": "All lettering boxes remain inside their source panel bounds.",
+      "id": "clipped-text",
+      "method": "deterministic-geometry-v1",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "comic-sol",
+      "severity": "error"
+    },
+    {
+      "evidence": "No lettering boxes overlap, and dialogue tails avoid other dialogue balloons and tails.",
+      "id": "text-overlap",
+      "method": "deterministic-geometry-v1",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "comic-sol",
+      "severity": "error"
+    },
+    {
+      "evidence": "Captions remain to the left of the face and above the full figure. The vial, open case and illuminated roots remain clear.",
+      "id": "face-action-obstruction",
+      "method": "agent-review",
+      "regions": [
+        {
+          "scope": "page"
+        }
+      ],
+      "result": "pass",
+      "reviewer": "Codex",
+      "severity": "error"
+    },
+    {
+      "evidence": "Both panels have caption boxes only. There are no speech tails.",
+      "id": "bubble-tail-direction",
+      "method": "agent-review",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "Codex",
+      "severity": "error"
+    },
+    {
+      "evidence": "Every panel uses a contiguous one-based lettering reading order.",
+      "id": "reading-order",
+      "method": "deterministic-geometry-v1",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "comic-sol",
+      "severity": "error"
+    },
+    {
+      "evidence": "Both captions match the story text. No extra lettering or watermark visible on the case or city.",
+      "id": "accidental-text-watermark",
+      "method": "agent-review",
+      "regions": [
+        {
+          "scope": "page"
+        }
+      ],
+      "result": "pass",
+      "reviewer": "Codex",
+      "severity": "error"
+    },
+    {
+      "evidence": "Storyboard rectangles are contained, non-overlapping, and match the declared layout.",
+      "id": "layout-border-integrity",
+      "method": "deterministic-geometry-v1",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "comic-sol",
+      "severity": "error"
+    },
+    {
+      "evidence": "Every balloon clears the protected speaker anchors authored in its panel.",
+      "id": "balloon-subject-obstruction",
+      "method": "deterministic-geometry-v1",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "comic-sol",
+      "severity": "error"
+    },
+    {
+      "evidence": "Every dialogue tail attaches to its balloon and points at its authored speaker anchor inside the panel.",
+      "id": "bubble-tail-geometry",
+      "method": "deterministic-geometry-v1",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "comic-sol",
+      "severity": "error"
+    },
+    {
+      "evidence": "Every panel keeps balloon coverage and balloon separation inside the comfortable reading budget.",
+      "id": "balloon-crowding",
+      "method": "deterministic-geometry-v1",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "comic-sol",
+      "severity": "info"
+    }
+  ],
+  "decision": "accept",
+  "kind": "page-qa",
+  "review": {
+    "method": "deterministic-plus-bounded-visual-review",
+    "reviewed_at": "2026-12-30T04:24:47Z",
+    "reviewer": "Codex"
+  },
+  "schema_version": "2.1",
+  "subject_id": "page-002",
+  "unresolved_warnings": []
+}

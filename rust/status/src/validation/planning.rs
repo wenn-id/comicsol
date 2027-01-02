@@ -19,14 +19,6 @@ pub(super) const LINEAR: &[&str] = &[
     "EXPORTED",
     "COMPLETE",
 ];
-const STAGES: &[&str] = &[
-    "planning",
-    "storyboard",
-    "generation",
-    "lettering",
-    "composition",
-    "export",
-];
 const ARTIFACTS: &[&str] = &[
     "story_plan",
     "character_bible",
@@ -125,7 +117,11 @@ pub(super) fn project(data: &Value, report: &mut Report) {
             }
         }
     }
-    if let Some(versions) = report.object(&data["stage_versions"], "stage_versions", STAGES, &[]) {
+    let names: Vec<_> = crate::resume::definitions()
+        .iter()
+        .map(|stage| stage.name)
+        .collect();
+    if let Some(versions) = report.object(&data["stage_versions"], "stage_versions", &names, &[]) {
         for (name, version) in versions {
             report.ensure(
                 version.as_str().is_some_and(|text| DECIMAL.is_match(text)),
@@ -335,7 +331,7 @@ pub(super) fn timestamp(value: &Value, field: &str, report: &mut Report) {
     );
 }
 
-pub(super) fn valid_timestamp(value: &Value) -> bool {
+pub(crate) fn valid_timestamp(value: &Value) -> bool {
     value.as_str().is_some_and(|text| {
         let [
             a,

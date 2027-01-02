@@ -8,8 +8,9 @@ fn embed_skill() {
     let root = Path::new("../../skills/comic-sol");
     let mut work = vec![root.to_owned()];
     let mut files = Vec::new();
-    println!("cargo:rerun-if-changed={}", root.display());
+
     while let Some(directory) = work.pop() {
+        println!("cargo:rerun-if-changed={}", directory.display());
         for entry in fs::read_dir(directory).expect("canonical Comic Sol Skill") {
             let entry = entry.expect("Skill member");
             let name = entry.file_name();
@@ -35,7 +36,7 @@ fn embed_skill() {
                     .join("/");
                 assert!(
                     !relative.ends_with(".py"),
-                    "Python source in Agent Skill bundle: {relative}"
+                    "Forbidden script in Agent Skill bundle: {relative}"
                 );
                 files.push((
                     relative,
@@ -131,233 +132,94 @@ fn build_raster() {
     }
 }
 
-fn assignment<'a>(source: &'a str, name: &str) -> &'a str {
-    source
-        .lines()
-        .find_map(|line| line.trim().strip_prefix(name)?.strip_prefix(" = "))
-        .unwrap_or_else(|| panic!("Missing canonical assignment: {name}"))
-}
-
 fn main() {
+    println!(
+        "cargo:rustc-env=COMIC_SOL_TARGET={}",
+        env::var("TARGET").unwrap()
+    );
     build_raster();
     embed_skill();
-    let version_file = "../../comic_sol_product/version.py";
-    println!("cargo:rerun-if-changed={version_file}");
-    let version = fs::read_to_string(version_file).expect("read canonical Comic Sol version");
-    println!(
-        "cargo:rustc-env=COMIC_SOL_VERSION={}",
-        assignment(&version, "VERSION").trim_matches('"')
+    println!("cargo:rustc-env=COMIC_SOL_VERSION=2.0.0rc6");
+    generate_workflow();
+}
+
+fn generate_workflow() {
+    println!("cargo:rerun-if-changed=../../workflow/main.blood");
+    println!("cargo:rerun-if-changed=../../workflow/package.blood");
+    println!("cargo:rerun-if-env-changed=BLOOD");
+    let workflow = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("workflow");
+    fs::create_dir_all(&workflow).unwrap();
+    for file in ["main.blood", "package.blood"] {
+        fs::copy(Path::new("../../workflow").join(file), workflow.join(file)).unwrap();
+    }
+    let compiler = env::var_os("BLOOD")
+        .map(|path| {
+            if Path::new(&path).components().count() > 1 {
+                std::path::absolute(path).unwrap()
+            } else {
+                PathBuf::from(path)
+            }
+        })
+        .unwrap_or_else(|| PathBuf::from("blood"));
+    let result = Command::new(compiler)
+        .current_dir(workflow)
+        .args(["run", "--offline"])
+        .output()
+        .expect("install Blood 0.0.26 and Clang 16+");
+    assert!(
+        result.status.success(),
+        "workflow failed: {}",
+        String::from_utf8_lossy(&result.stderr)
     );
-    let schema = "../../scripts/schema.py";
-    let limits = "../../scripts/input_limits.py";
-    let project_io = "../../scripts/project_io.py";
-    let errors = "../../comic_sol_product/errors.py";
-    let font_coverage = "../../scripts/font_coverage.py";
-    let stage_registry = "../../scripts/stage_registry.py";
-    for path in [
-        schema,
-        limits,
-        project_io,
-        errors,
-        font_coverage,
-        stage_registry,
-    ] {
-        println!("cargo:rerun-if-changed={path}");
-    }
-
-    let schema = fs::read_to_string(schema).expect("read canonical project schema");
-    let mut output = String::new();
-    for name in [
-        "LEGACY_PROJECT_SCHEMA_VERSION",
-        "CURRENT_PROJECT_SCHEMA_VERSION",
-    ] {
-        let version = assignment(&schema, name).trim_matches('"');
-        assert!(version.split_once('.').is_some(), "expected major.minor");
-        output.push_str(&format!("pub const {name}: &str = {version:?};\n"));
-    }
-    assert!(schema.contains("{LEGACY_PROJECT_SCHEMA_VERSION, CURRENT_PROJECT_SCHEMA_VERSION}"));
-
-    let limits = fs::read_to_string(limits).expect("read canonical JSON limits");
-    for name in [
-        "MAX_JSON_BYTES",
-        "MAX_JSON_DEPTH",
-        "MAX_JSON_ENTRIES",
-        "MAX_JSON_STRING_CHARS",
-    ] {
-        let value: usize = assignment(&limits, name)
-            .split('*')
-            .map(|factor| factor.trim().parse::<usize>().expect("integer JSON limit"))
-            .product();
-        output.push_str(&format!("pub const {name}: usize = {value};\n"));
-    }
-    let project_io = fs::read_to_string(project_io).expect("read canonical transaction contract");
-    let journal_version = assignment(&project_io, "JOURNAL_SCHEMA_VERSION").trim_matches('"');
-    let lock_offset: u32 = assignment(&project_io, "_LOCK_BYTE_OFFSET")
-        .parse()
-        .expect("integer byte-range lock offset");
-    output.push_str(&format!(
-        "pub const JOURNAL_SCHEMA_VERSION: &str = {journal_version:?};\n"
-    ));
-    // Journal caps are generated from the canonical Python writer so native
-    // recovery reads every journal Python can publish (and vice versa).
-    for name in [
-        "MAX_JOURNAL_BYTES",
-        "MAX_JOURNAL_STRING_CHARS",
-        "MAX_JOURNAL_ENTRIES",
-    ] {
-        let value: usize = assignment(&project_io, name)
-            .split('*')
-            .map(|factor| factor.trim().parse::<usize>().expect("integer journal limit"))
-            .product();
-        output.push_str(&format!("pub const {name}: usize = {value};\n"));
-    }
-    output.push_str(&format!(
-        "#[cfg(windows)] pub const LOCK_BYTE_OFFSET: u32 = {lock_offset};\n"
-    ));
-
-    let errors = fs::read_to_string(errors).expect("read canonical CLI errors");
-    for (name, code) in [
-        ("USAGE", "CS-CLI-001"),
-        ("INVALID", "CS-PROJ-001"),
-        ("MISSING", "CS-PROJ-002"),
-        ("PERMISSION", "CS-PROJ-003"),
-        ("IO", "CS-PROJ-004"),
-        ("UNEXPECTED", "CS-PROJ-005"),
-        ("BOUNDARY", "CS-SEC-001"),
-        ("LIMIT", "CS-SEC-002"),
-        ("QUALITY", "CS-QA-001"),
-        ("EXPORT", "CS-EXPORT-001"),
-        ("TYPOGRAPHY", "CS-FONT-001"),
-        ("HANDOFF", "CS-HANDOFF-001"),
-        ("HANDOFF_ARCHIVE", "CS-HANDOFF-002"),
-        ("HANDOFF_RESULT", "CS-HANDOFF-003"),
-        ("MCP_REQUEST", "CS-MCP-001"),
-        ("MCP_INTERNAL", "CS-MCP-002"),
-        ("REPAIR", "CS-INSTALL-002"),
-        ("ROLLBACK", "CS-INSTALL-003"),
-    ] {
-        let definition = errors
-            .split("ErrorDefinition(")
-            .find_map(|block| {
-                let fields: Vec<_> = block
-                    .lines()
-                    .skip(1)
-                    .take(5)
-                    .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
-                    .collect();
-                (fields.first() == Some(&code)).then_some(fields)
-            })
-            .expect("find canonical error definition");
-        let fields: [&str; 5] = definition.try_into().expect("five error fields");
-        output.push_str(&format!("pub const {name}: [&str; 5] = {fields:?};\n"));
-    }
-    let target = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
-    let font = fs::read_to_string(font_coverage).expect("read font coverage policy");
-    let blocks = font
-        .split_once("UNICODE_BLOCKS:")
-        .expect("Unicode block table")
-        .1;
-    let blocks = blocks
-        .split_once("\n)")
-        .expect("end of Unicode block table")
-        .0;
-    output.push_str("pub const UNICODE_BLOCKS: &[(u32, u32, &str, bool, bool, &str, &str)] = &[\n");
-    for line in blocks.lines().skip(1).map(str::trim) {
-        if line.is_empty() || line.starts_with('#') {
-            continue;
+    let table = String::from_utf8(result.stdout).expect("workflow UTF-8");
+    let mut stages = String::from("const STAGES: &[Definition] = &[\n");
+    let mut names = std::collections::HashSet::new();
+    let mut owners = std::collections::HashSet::new();
+    let mut local_started = false;
+    for line in table.lines() {
+        let fields: Vec<_> = line.split('|').collect();
+        let [name, rewind, complete, action, keys] = fields[..] else {
+            panic!("invalid workflow record")
+        };
+        assert!(names.insert(name) && !name.is_empty());
+        assert!(!rewind.is_empty() && !complete.is_empty() && rewind != complete);
+        assert!(
+            !(local_started && action == "agent"),
+            "agent after local finalization"
+        );
+        local_started |= action == "finalize";
+        let runner = match action {
+            "agent" => None,
+            "finalize" => Some("finalize"),
+            _ => panic!("unknown workflow action"),
+        };
+        assert!(!keys.ends_with(','), "trailing comma in invalidation keys");
+        let artifacts: Vec<_> = keys.split_terminator(',').collect();
+        for key in &artifacts {
+            assert!(
+                !key.is_empty() && owners.insert(*key),
+                "invalid or duplicate invalidation key"
+            );
         }
-        let (function, fields) = line.split_once('(').expect("Unicode block constructor");
-        let mut quoted = fields.split('"');
-        let script = quoted.nth(1).expect("Unicode block script");
-        let label = quoted.nth(1).expect("Unicode block label");
-        let rest = quoted.next().expect("Unicode block range");
-        let mut bounds = rest
-            .split(',')
-            .map(str::trim)
-            .filter(|part| part.starts_with("0x"));
-        let first = bounds.next().expect("start of Unicode block");
-        let last = bounds
-            .next()
-            .map(|part| part.trim_end_matches(')'))
-            .expect("end of Unicode block");
-        let linear = match function {
-            "_linear" | "_marks" => true,
-            "_complex" => false,
-            _ => panic!("unknown Unicode block constructor {function}"),
-        };
-        let combining = function == "_marks";
-        let reason = if linear {
-            ""
-        } else {
-            let symbol = rest
-                .rsplit(',')
-                .find_map(|part| {
-                    let part = part.trim().trim_end_matches(')');
-                    part.starts_with('_').then_some(part)
-                })
-                .expect("complex block reason");
-            assignment(&font, symbol).trim_matches('"')
-        };
-        output.push_str(&format!(
-            "({first}, {last}, {script:?}, {linear}, {combining}, {reason:?}, {label:?}),\n"
-        ));
+        stages.push_str(&format!("Definition {{name:{name:?},rewind:{rewind:?},complete:{complete:?},runner:{runner:?},artifacts:&{artifacts:?}}},\n"));
     }
-    output.push_str("];\n");
-    let recommendations = font
-        .split_once("SCRIPT_FONTS:")
-        .expect("recommended script fonts")
-        .1
-        .split_once("\n)")
-        .expect("end of script fonts")
-        .0;
-    output.push_str(
-        "pub const SCRIPT_FONT_RECOMMENDATIONS: &[(&str, &str, &str, &str, &str)] = &[\n",
+    assert_eq!(names.len(), 6);
+    assert!(
+        [
+            "planning",
+            "storyboard",
+            "generation",
+            "lettering",
+            "composition",
+            "export"
+        ]
+        .iter()
+        .all(|stage| names.contains(stage))
     );
-    for block in recommendations.split("ScriptFont(").skip(1) {
-        let data: Vec<_> = block.split('"').skip(1).step_by(2).collect();
-        assert_eq!(data.len(), 5, "script font record");
-        output.push_str(&format!(
-            "({:?}, {:?}, {:?}, {:?}, {:?}),\n",
-            data[0], data[1], data[4], data[2], data[3]
-        ));
-    }
-    output.push_str("];\n");
-    let stages = fs::read_to_string(stage_registry).expect("read canonical stage registry");
-    let registry = stages
-        .split_once("STAGE_REGISTRY:")
-        .expect("stage registry")
-        .1
-        .split_once("\n)")
-        .expect("end of stage registry")
-        .0;
-    let mut resume = String::from("const STAGES: &[Definition] = &[\n");
-    for block in registry.split("StageDefinition(").skip(1) {
-        let field = |name| {
-            block
-                .lines()
-                .find_map(|line| line.trim().strip_prefix(name)?.strip_prefix('='))
-                .unwrap_or_else(|| panic!("stage registry field: {name}"))
-        };
-        let runner = field("runner").trim_end_matches(',').trim_matches('"');
-        let runner = match field("next_action").trim_end_matches(',').trim_matches('"') {
-            "agent" => String::from("None"),
-            "command" => format!("Some({runner:?})"),
-            other => panic!("unknown stage action {other}"),
-        };
-        let artifacts = block
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("artifacts=(")?.strip_suffix("),"))
-            .unwrap_or_default();
-        resume.push_str(&format!(
-            "Definition {{ name: {}, rewind: {}, complete: {}, runner: {runner}, artifacts: &[{artifacts}] }},\n",
-            field("name").trim_end_matches(','),
-            field("invalidation_status").trim_end_matches(','),
-            field("completion_status").trim_end_matches(','),
-        ));
-        assert_eq!(field("name"), field("material_kind"));
-        assert_eq!(field("name"), field("output_kind"));
-    }
-    resume.push_str("];\n");
-    fs::write(target.join("resume_stages.rs"), resume).expect("write generated stages");
-    fs::write(target.join("contract.rs"), output).expect("write generated contract");
+    stages.push_str("];\n");
+    fs::write(
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("resume_stages.rs"),
+        stages,
+    )
+    .unwrap();
 }

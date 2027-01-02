@@ -9,6 +9,33 @@ use crate::error::{Error, Result};
 use crate::project_fs::{self, LockedProject};
 use crate::validation::{items, repair};
 
+pub(crate) fn write_project_plan(locked: &LockedProject, can_edit: bool) -> Result<Value> {
+    let plan = project_plan(locked.root(), can_edit, None)?;
+    write_record(locked, "repair-plan", repair::PATH, &plan)?;
+    Ok(plan)
+}
+
+pub(crate) fn project_plan(root: &File, can_edit: bool, pending: Option<&Value>) -> Result<Value> {
+    let board = document(root, BOARD)?;
+    let panels = repair::board_panels(&board)
+        .ok_or_else(|| Error::invalid("storyboard panels must have unique string IDs"))?;
+    let mut plans = Vec::new();
+    for panel in panels {
+        let id = panel_id(panel["id"].as_str().expect("checked panel ID"))?;
+        let path = format!("qa/panels/{id}.json");
+        if let Some(record) = pending.filter(|r| r["subject_id"] == id) {
+            plans.push(derive(root, record, id, can_edit)?);
+        } else if let Some((parent, name)) = project_fs::target(root, Path::new(&path), false)?
+            && project_fs::metadata(&parent, Path::new(name))?.is_some()
+        {
+            let record = document(root, &path)?;
+            plans.push(derive(root, &record, id, can_edit)?);
+        }
+    }
+    let plan = json!({"panels":plans, "schema_version":"1.0"});
+    Ok(plan)
+}
+
 pub(super) fn run(locked: &LockedProject, args: &Arguments) -> Result<Value> {
     one_action(args, &["panel", "plan", "check"])?;
     let root = locked.root();
@@ -23,8 +50,8 @@ pub(super) fn run(locked: &LockedProject, args: &Arguments) -> Result<Value> {
             block(&plan).into()
         });
     }
-    let board = document(root, BOARD)?;
     if args.has("check") {
+        let board = document(root, BOARD)?;
         let plan = document(root, repair::PATH)?;
         let issues = repair::inspect(root, &board, &plan);
         if !issues.is_empty() {
@@ -34,21 +61,7 @@ pub(super) fn run(locked: &LockedProject, args: &Arguments) -> Result<Value> {
         }
         return Ok("repair-plan-ok".into());
     }
-    let panels = repair::board_panels(&board)
-        .ok_or_else(|| Error::invalid("storyboard panels must have unique string IDs"))?;
-    let mut plans = Vec::new();
-    for panel in panels {
-        let id = panel_id(panel["id"].as_str().expect("checked panel ID"))?;
-        let path = format!("qa/panels/{id}.json");
-        if let Some((parent, name)) = project_fs::target(root, Path::new(&path), false)?
-            && project_fs::metadata(&parent, Path::new(name))?.is_some()
-        {
-            let record = document(root, &path)?;
-            plans.push(derive(root, &record, id, can_edit)?);
-        }
-    }
-    let plan = json!({"panels":plans, "schema_version":"1.0"});
-    write_record(locked, "repair-plan", repair::PATH, &plan)?;
+    write_project_plan(locked, can_edit)?;
     Ok(repair::PATH.into())
 }
 

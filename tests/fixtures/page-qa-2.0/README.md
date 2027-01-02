@@ -3,11 +3,10 @@
 `page-001.json` is a page-QA record in the **schema-2.0** shape that `CS-023`
 (#130, PR #176) superseded: seven checks in the old normative order and eleven
 `bindings` without `normalization_sha256s`. It exists so the registered
-`("2.0", "2.1")` migration in `scripts/page_quality.py` is exercised against a
+`("2.0", "2.1")` migration in `rust/status/src/page_quality.rs` is exercised against a
 committed record rather than one assembled inside a test body.
 
-It is written against the lettered and composed `tests/fixtures/valid-one-page`
-project, whose single dialogue is `p01-02-t01` spoken by `mira`.
+The native test uses the dialogue starter and binds this historical record to the rendered page.
 
 ## What the migration must do with it
 
@@ -21,13 +20,7 @@ project, whose single dialogue is `p01-02-t01` spoken by `mira`.
 
 ## Rebound values
 
-Three values cannot be committed, because they are digests of artifacts that
-`letter_project()` and `compose_all_pages()` render at test time, and the
-balloon tail tip is measured from that rendered geometry. They are recorded as
-`null` and resolved by `legacy_page_record()` in
-`tests/test_page_qa_migration.py`, in the same spirit as
-`tests/fixtures/balloon-layouts`, which stores placement as data and applies it
-to a freshly lettered project instead of duplicating rasters.
+The migration test in `rust/status/tests/page_quality.rs` fills in the following fields from the rendered project.
 
 | Field | Rebound from |
 | --- | --- |

@@ -105,9 +105,9 @@ pub(super) fn run_with_fonts(
             format!("panels/clean/{id}.png")
         };
         let source = read(root, &clean_path, MAX_RASTER)
-            .map_err(|_| Error::invalid(format!("panel {id} is not a readable image")))?;
+            .map_err(|_| Error::image(format!("panel is not a readable image: {id}")))?;
         let (mut canvas, size) = raster::lettering_source(&source)
-            .ok_or_else(|| Error::invalid(format!("panel {id} is not a readable image")))?;
+            .ok_or_else(|| Error::image(format!("panel is not a readable image: {id}")))?;
         if canvas.dimensions() != size {
             canvas = raster::fit(&canvas, size.0, size.1);
         }
@@ -683,4 +683,33 @@ fn draw_text(
         y += f64::from(line.bottom - line.top + 6);
     }
     Ok(())
+}
+
+#[test]
+fn fallback_sfx_with_spaces_and_unsupported_shaping() {
+    let fonts = Fonts::new().unwrap();
+    for text in ["ДА ДА", "Α Β"] {
+        let tokens = fonts.tokens(text, BOLD, false);
+        let (size, layout) = fit(
+            &fonts,
+            &tokens,
+            "sfx",
+            Rect {
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 400,
+            },
+        )
+        .unwrap();
+        let mut canvas = RgbImage::from_pixel(800, 400, image::Rgb([255; 3]));
+        draw_text(&mut canvas, &fonts, &layout, size, 400., 100., "sfx").unwrap();
+        assert!(canvas.pixels().any(|pixel| pixel[0] < 128));
+    }
+    for content in ["مرحبا", "\u{301}", "a\u{301}\u{302}", "\u{10ffff}"] {
+        let err = fonts
+            .preflight(&[serde_json::json!({"id":"line","kind":"dialogue","content":content})])
+            .unwrap_err();
+        assert_eq!(err.code(), "CS-FONT-001");
+    }
 }

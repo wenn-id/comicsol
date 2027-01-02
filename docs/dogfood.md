@@ -28,7 +28,7 @@ publishing identity data in the aggregate.
 Use a normal project rather than a benchmark, fixture, or project supplied to satisfy
 the gate:
 
-1. Install Comic Sol through the normal creator path in [first-run onboarding](onboarding.md).
+1. Install Comic Sol through the normal creator path in [first-run onboarding](../README.md).
 2. Use a normal story idea of your own.
 3. Use your preferred native generator, a declared external adapter, or the
    portable-handoff route, following the documented capability order.
@@ -60,8 +60,7 @@ Use `no` instead of `yes` where that is the truthful answer. Optional current fl
 schema permits omitting `--cohort-alias`, reports intended to count toward the
 10-creator gate must include `--cohort-alias`. Use an anonymous lowercase slug of at
 most 48 characters that is stable and distinct for each creator, such as `creator-07`;
-the alias does not replace maintainer eligibility verification. From a source checkout,
-replace `comic-sol` with `"$PYTHON" scripts/comic_sol.py`.
+the alias does not replace maintainer eligibility verification.
 
 After inspection, create a consented report outside the Comic Sol project directory:
 
@@ -138,7 +137,7 @@ Published aggregate JSON/Markdown may occur only after maintainer validation. Th
 current offline command is:
 
 ```bash
-"$PYTHON" scripts/dogfood_summary.py REPORT.json ... \
+comic-sol dogfood summary --report REPORT.json \
   --json-output dogfood-summary.json \
   --markdown-output dogfood-summary.md
 ```

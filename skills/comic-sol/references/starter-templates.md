@@ -1,6 +1,6 @@
 # Starter templates
 
-Comic Sol ships three provider-neutral starter project bundles. Select one when a proven page rhythm is more useful than a blank `INIT` project. Each fixed ID resolves to an immutable product path under `templates/starters/v1/`; `v1` is the starter-bundle version, not the `project.json` schema version. Starter projects continue to use project schema `1.0` and the standard source, request, story-plan, character-bible, and storyboard schemas.
+Comic Sol ships three provider-neutral starter project bundles. Select one when a proven page rhythm is more useful than a blank `INIT` project. Each fixed ID resolves to an immutable product path under `templates/starters/v1/`; `v1` is the starter-bundle version, not the `project.json` schema version. Starter projects use project schema `1.1` and the standard source, request, story-plan, character-bible, and storyboard schemas.
 
 ## Available v1 starters
 

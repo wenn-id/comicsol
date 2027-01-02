@@ -129,9 +129,9 @@ pub(crate) fn run_locked(
 fn reviewed_page_count(root: &File, project: &Value) -> Result<usize> {
     let count = project["settings"]["page_count"]
         .as_u64()
-        .filter(|&count| count > 0)
+        .filter(|&count| (1..=4).contains(&count))
         .ok_or_else(|| {
-            Error::quality("page_qa_required: settings.page_count must be a positive integer")
+            Error::quality("page_qa_required: settings.page_count must be an integer from 1 to 4")
         })?;
     for number in 1..=count {
         let qa = format!("qa/pages/page-{number:03}.json");
@@ -386,6 +386,11 @@ fn read(root: &File, path: &str, limit: u64) -> Result<Vec<u8>> {
     let (parent, name) =
         artifact(root, path)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
     let file = project_fs::open_file(&parent, &name, false, false)?;
+    if file.metadata()?.len() > limit {
+        return Err(Error::limit(format!(
+            "the file size limit of {limit} bytes"
+        )));
+    }
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
@@ -410,7 +415,7 @@ fn names(root: &File, dir: &str) -> Result<Vec<String>> {
         return Ok(Vec::new());
     }
     let directory = project_fs::open_dir(&parent, name)?;
-    let mut entries: Vec<_> = project_fs::names(&directory)?
+    let mut entries: Vec<_> = project_fs::names_bounded(&directory, 100_000)?
         .into_iter()
         .filter_map(|name| name.into_string().ok())
         .collect();

@@ -1,3 +1,4 @@
+use std::fs::File;
 use std::io::Read;
 
 use image::{ImageFormat, Rgb, RgbImage, imageops};
@@ -6,7 +7,7 @@ use serde_json::{Value, json};
 use super::{panel_id, relative_arg, required};
 use crate::cli::Arguments;
 use crate::error::{Error, Result};
-use crate::finalize::raster::{self, MAX_PIXELS};
+use crate::finalize::raster::{self, MAX_PIXELS, RasterError};
 use crate::manifest;
 use crate::project_fs::{self, LockedProject};
 use crate::recovery::{Change, publish};
@@ -14,47 +15,74 @@ use crate::validation::{artifact, bytes_hash};
 
 const MAX_RASTER: u64 = 128 * 1024 * 1024;
 
-pub(super) fn run(locked: &LockedProject, args: &Arguments) -> Result<Value> {
-    let id = panel_id(required(args, "panel")?)?;
-    let dimension = |name| {
-        required(args, name)?
-            .parse::<u32>()
-            .ok()
-            .filter(|&n| n > 0)
-            .ok_or_else(|| Error::invalid("target size dimensions must be positive integers"))
-    };
-    let (width, height) = (dimension("width")?, dimension("height")?);
-    if u64::from(width) * u64::from(height) > MAX_PIXELS {
+pub(crate) fn prepare_in_memory(
+    root: &File,
+    id: &str,
+    source: &str,
+    width: u32,
+    height: u32,
+    mode: &str,
+) -> Result<(String, Vec<u8>, Value)> {
+    let id = panel_id(id)?;
+    if width == 0 || height == 0 {
+        return Err(Error::invalid(
+            "target size dimensions must be positive integers",
+        ));
+    }
+    if width > raster::MAX_DIMENSION
+        || height > raster::MAX_DIMENSION
+        || u64::from(width) * u64::from(height) > MAX_PIXELS
+    {
         return Err(Error::invalid(
             "target size exceeds the decoded pixel limit",
         ));
     }
-    let mode = required(args, "mode")?;
     if !matches!(mode, "exact" | "fit" | "crop") {
         return Err(Error::invalid(
             "normalization mode must be one of ['crop', 'exact', 'fit']",
         ));
     }
-    let source = args
-        .path("source")
-        .ok_or_else(|| Error::invalid("required argument: source"))?;
-    let source = relative_arg(args.paths("project_dir"), source)?;
-    let (parent, name) = artifact(locked.root(), &source)?
+    let (parent, name) = artifact(root, source)?
         .ok_or_else(|| Error::invalid(format!("source is missing: {source}")))?;
     let file = project_fs::open_file(&parent, &name, false, false)?;
+    if file.metadata()?.len() > MAX_RASTER {
+        return Err(Error::limit("the raster byte limit"));
+    }
     let mut bytes = Vec::new();
     file.take(MAX_RASTER + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_RASTER {
         return Err(Error::limit("the raster byte limit"));
     }
-    let (decoded, format, encoded_size, orientation) = raster::normalization_source(&bytes)
-        .ok_or_else(|| Error::invalid(format!("source is not a readable image: {source}")))?;
+    let (clean, mut record) = normalize_bytes(&bytes, width, height, mode)?;
+    let destination = format!("panels/{id}/clean.png");
+    record["panel_id"] = id.into();
+    record["clean"]["path"] = destination.clone().into();
+    record["source"]["path"] = source.into();
+    Ok((destination, clean, record))
+}
+
+pub(crate) fn normalize_bytes(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    mode: &str,
+) -> Result<(Vec<u8>, Value)> {
+    let (decoded, format, encoded_size, orientation) = raster::normalization_source(bytes)
+        .map_err(|error| match error {
+            RasterError::UnsupportedFormat => {
+                Error::image("source image format must be PNG, JPEG, or WEBP")
+            }
+            RasterError::PixelLimitExceeded => {
+                Error::image("source image exceeds the decoded pixel limit")
+            }
+            RasterError::Unreadable => Error::image("source is not a readable image"),
+        })?;
     let format = match format {
         ImageFormat::Png => "PNG",
         ImageFormat::Jpeg => "JPEG",
         ImageFormat::WebP => "WEBP",
         _ => {
-            return Err(Error::invalid(
+            return Err(Error::image(
                 "source image format must be PNG, JPEG, or WEBP",
             ));
         }
@@ -123,16 +151,35 @@ pub(super) fn run(locked: &LockedProject, args: &Arguments) -> Result<Value> {
         _ => resize(&oriented, resized),
     };
     let clean = raster::png(&image)?;
-    let destination = format!("panels/{id}/clean.png");
     let record = json!({
-        "clean":{"mode":"RGB", "path":destination, "sha256":bytes_hash(&clean), "size":[width,height]},
+        "clean":{"mode":"RGB", "sha256":bytes_hash(&clean), "size":[width,height]},
         "implementation_version":"1",
         "operation":{"crop_box":crop, "mode":mode, "paste_origin":origin, "resized_size":resized},
-        "panel_id":id, "schema_version":"1.0",
+        "schema_version":"1.0",
         "source":{"encoded_size":encoded_size, "exif_orientation":orientation, "format":format,
-            "path":source, "sha256":bytes_hash(&bytes), "size":[w,h]},
+            "sha256":bytes_hash(bytes), "size":[w,h]},
         "target_size":[width,height],
     });
+    Ok((clean, record))
+}
+
+pub(super) fn run(locked: &LockedProject, args: &Arguments) -> Result<Value> {
+    let id = panel_id(required(args, "panel")?)?;
+    let dimension = |name| {
+        required(args, name)?
+            .parse::<u32>()
+            .ok()
+            .filter(|&n| n > 0)
+            .ok_or_else(|| Error::invalid("target size dimensions must be positive integers"))
+    };
+    let (width, height) = (dimension("width")?, dimension("height")?);
+    let mode = required(args, "mode")?;
+    let source = args
+        .path("source")
+        .ok_or_else(|| Error::invalid("required argument: source"))?;
+    let source = relative_arg(args.paths("project_dir"), source)?;
+    let (destination, clean, record) =
+        prepare_in_memory(locked.root(), id, &source, width, height, mode)?;
     publish(
         locked,
         "panel-normalization",

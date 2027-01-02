@@ -66,10 +66,10 @@ pub(super) fn inspect(
         .iter()
         .flat_map(|page| items(&page["panels"]))
     {
-        if let Some(id) = panel["id"].as_str() {
-            if panels.insert(id, panel).is_none() {
-                ordered.push(id);
-            }
+        if let Some(id) = panel["id"].as_str()
+            && panels.insert(id, panel).is_none()
+        {
+            ordered.push(id);
         }
     }
     let mut errors = false;
@@ -249,6 +249,19 @@ pub(crate) fn reusable(root: &File, record: &Value, id: &str) -> Result<bool> {
         sizes.push((info.width, info.height));
     }
     Ok(v2 || sizes[0] == sizes[1])
+}
+
+pub(crate) fn provenance_issues(root: &File, record: &Value) -> Result<Vec<String>> {
+    let mut issues = Vec::new();
+    let mut report = Report {
+        path: "",
+        issues: &mut issues,
+    };
+    provenance(root, record, &mut report)?;
+    Ok(issues
+        .into_iter()
+        .map(|issue| format!("{}: {}", issue.field, issue.message))
+        .collect())
 }
 
 pub(crate) fn record_issue(record: &Value) -> Option<String> {
@@ -481,7 +494,7 @@ fn verify_check(check: &Value, prefix: &str, v2: bool, r: &mut Report) {
     r.string(&check["evidence"], &qualified(prefix, "evidence"));
 }
 
-pub(super) fn check_categories(value: &Value, ids: &[&str]) -> BTreeSet<&'static str> {
+pub(crate) fn check_categories(value: &Value, ids: &[&str]) -> BTreeSet<&'static str> {
     let mut issues = BTreeSet::new();
     let mut evidence = Vec::new();
     let checks = items(value);

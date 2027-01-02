@@ -4,8 +4,11 @@ mod prepare;
 mod receipts;
 mod snapshot;
 pub(super) use contract::manifest as check_manifest;
-pub(crate) use prepare::prepare_project;
-pub(crate) use snapshot::{inspect_project, submit_result};
+pub(crate) use prepare::{prepare_locked, prepare_project};
+pub(crate) use snapshot::{
+    SubmitInput, accepted_raster_locked, committed_promotion_locked, inspect_locked,
+    inspect_project, inspect_with_bindings_locked, submit_result, submit_result_locked,
+};
 
 pub(crate) fn account_panel_attempt(
     root: &File,
@@ -262,6 +265,11 @@ fn read_error(error: Error) -> ReadError {
 }
 
 fn read(root: &File, path: &str, limit: u64) -> Result<Vec<u8>, ReadError> {
+    let limit = if path.starts_with("prompts/") {
+        limit.min(crate::error::contract::MAX_JSON_BYTES as u64)
+    } else {
+        limit
+    };
     let (dir, name) = artifact(root, path)
         .map_err(read_error)?
         .ok_or(ReadError::Missing)?;

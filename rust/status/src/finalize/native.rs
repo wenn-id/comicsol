@@ -11,7 +11,9 @@ struct Buffer {
 }
 
 impl Buffer {
-    // The callback must return the pointer and element count of a C allocation of T.
+    // SAFETY: On success the callback transfers a cs_release-compatible allocation
+    // of len initialized, aligned T elements (total bytes <= isize::MAX). No
+    // references may escape the call. On failure C retains cleanup responsibility.
     unsafe fn receive<T: Copy>(call: impl FnOnce(*mut Self) -> i32) -> Option<Vec<T>> {
         let mut buffer = Self {
             data: ptr::null_mut(),
@@ -156,7 +158,15 @@ fn raqm_available() -> bool {
     *AVAILABLE.get_or_init(|| unsafe { cs_font_init_shaping() != 0 })
 }
 
-pub(super) struct Font(NonNull<c_void>, Option<Vec<u8>>);
+pub(crate) fn shaping_backend() -> &'static str {
+    #[cfg(target_os = "linux")]
+    if raqm_available() {
+        return "raqm";
+    }
+    "basic"
+}
+
+pub(super) struct Font(NonNull<c_void>, Option<Box<[u8]>>);
 
 impl Drop for Font {
     fn drop(&mut self) {
@@ -172,8 +182,10 @@ impl Font {
     }
 
     pub(super) fn from_bytes(bytes: Vec<u8>) -> Option<Self> {
-        NonNull::new(unsafe { cs_font_open(bytes.as_ptr(), bytes.len()) })
-            .map(|face| Self(face, Some(bytes)))
+        // Heap-box the buffer first so the slice address stays stable after moving into Self.
+        let owned: Box<[u8]> = bytes.into_boxed_slice();
+        let face = NonNull::new(unsafe { cs_font_open(owned.as_ptr(), owned.len()) })?;
+        Some(Self(face, Some(owned)))
     }
 
     pub(super) fn glyph_index(&self, character: char) -> u32 {
@@ -269,14 +281,33 @@ impl Font {
         y: f64,
         stroke: i32,
     ) -> Option<(GrayImage, i32, i32)> {
+        if size <= 0 || stroke < 0 {
+            return None;
+        }
         if unsafe { cs_font_size(self.0.as_ptr(), size as u32) } == 0 {
             return None;
         }
         let (fx, fy) = (x.fract() as f32, y.fract() as f32);
-        let (w, h) = (
-            run.x_max - run.x_min + (2.0 * stroke as f32 + fx).ceil() as i32,
-            run.y_max - run.y_min + (2.0 * stroke as f32 + fy).ceil() as i32,
-        );
+        let pad_x = (2.0 * stroke as f32 + fx).ceil() as i64;
+        let pad_y = (2.0 * stroke as f32 + fy).ceil() as i64;
+        let w = i64::from(run.x_max) - i64::from(run.x_min) + pad_x;
+        let h = i64::from(run.y_max) - i64::from(run.y_min) + pad_y;
+        if w < 0
+            || h < 0
+            || w > i64::from(super::raster::MAX_DIMENSION)
+            || h > i64::from(super::raster::MAX_DIMENSION)
+            || (w as u64).checked_mul(h as u64)? > super::raster::MAX_PIXELS
+        {
+            return None;
+        }
+        if w == 0 || h == 0 {
+            return Some((
+                GrayImage::new(0, 0),
+                x as i32 + run.x_min - stroke,
+                y as i32 - run.y_max - stroke,
+            ));
+        }
+        let (w, h) = (w as i32, h as i32);
         let unfilled = run
             .glyphs
             .iter()
@@ -414,4 +445,13 @@ mod tests {
             assert_eq!(bytes_hash(mask.as_raw()), hash);
         }
     }
+}
+
+#[test]
+fn jpeg_rejects_truncated_scan_and_mismatched_dimensions() {
+    let image = RgbImage::from_fn(64, 64, |x, y| image::Rgb([x as u8, y as u8, (x * y) as u8]));
+    let bytes = jpeg(&image).unwrap();
+    assert!(decode_jpeg(&bytes, 64, 64).is_some());
+    assert!(decode_jpeg(&bytes, 63, 64).is_none());
+    assert!(decode_jpeg(&bytes[..bytes.len() - 16], 64, 64).is_none());
 }

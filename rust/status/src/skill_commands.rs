@@ -1,11 +1,12 @@
-mod character;
-mod normalization;
-mod reference;
-mod repair;
-mod review;
+pub(crate) mod character;
+pub(crate) mod normalization;
+pub(crate) mod reference;
+pub(crate) mod repair;
+pub(crate) mod review;
 mod sfx;
 
 use std::fs::File;
+use std::io::{self, Read};
 use std::path::Path;
 use std::time::Duration;
 
@@ -32,6 +33,11 @@ pub fn run(args: &Arguments) -> Result<Value> {
         300
     } else {
         10
+    };
+    let input = match command {
+        "page-quality" if args.has("publish") => Some(read_checks("visual checks input")?),
+        "character-quality" if args.has("record") => Some(read_checks("assessment input")?),
+        _ => None,
     };
     let locked = LockedProject::open_with_timeout(path, true, Duration::from_secs(timeout))?;
     let root = locked.root();
@@ -75,11 +81,19 @@ pub fn run(args: &Arguments) -> Result<Value> {
         "render-report" => finalize::report_for_skill(&locked, state()?, args),
         "character-identity" => character::run(&locked, args),
         "reference-strategy" => reference::run(&locked, args),
-        "character-quality" => review::run(&locked, args),
+        "character-quality" => review::run(&locked, args, input),
         "repair-strategy" => repair::run(&locked, args),
         "sfx-repair" => sfx::run(&locked, args),
         "quality-sample" => evidence(&locked, args),
         "normalize-panel" => normalization::run(&locked, args),
+        "page-quality" => page_quality_command(&locked, args, input),
+        "migrate-schema" => {
+            let (migrated, changed) = manifest::migrate_project_locked(&locked)?;
+            Ok(json!({
+                "migrated": changed,
+                "schema_version": migrated["schema_version"],
+            }))
+        }
         _ => unreachable!("registered Agent Skill command"),
     }
 }
@@ -174,4 +188,61 @@ fn evidence(locked: &LockedProject, args: &Arguments) -> Result<Value> {
     };
     write_record(locked, "quality-evidence", "qa/evidence.json", &record)?;
     Ok(Value::Null)
+}
+
+fn read_checks(label: &str) -> Result<Value> {
+    const MAX_INPUT: usize = 256 * 1024;
+    let mut input = Vec::new();
+    io::stdin()
+        .lock()
+        .take(MAX_INPUT as u64 + 1)
+        .read_to_end(&mut input)?;
+    if input.len() > MAX_INPUT {
+        return Err(Error::invalid("input exceeds 256 KiB"));
+    }
+    let text =
+        std::str::from_utf8(&input).map_err(|_| Error::invalid("input is not valid UTF-8"))?;
+    manifest::parse_document(text, label)
+}
+
+fn page_quality_command(
+    locked: &LockedProject,
+    args: &Arguments,
+    input: Option<Value>,
+) -> Result<Value> {
+    one_action(args, &["context", "publish", "migrate"])?;
+    let page = required(args, "page")?
+        .parse::<usize>()
+        .ok()
+        .filter(|&n| n >= 1)
+        .ok_or_else(|| Error::invalid("page number must be a positive integer"))?;
+    if args.has("context") {
+        return crate::page_quality::page_review_input_locked(locked.root(), page);
+    }
+    if args.has("migrate") {
+        let (record, migrated) =
+            crate::page_quality::migrate_page_quality_record_locked(locked, page)?;
+        return Ok(json!({
+            "migrated": migrated,
+            "path": format!("qa/pages/page-{page:03}.json"),
+            "record": record,
+        }));
+    }
+    let reviewer = required(args, "reviewer")?;
+    let reviewed_at = args
+        .text("reviewed-at")
+        .map(str::to_owned)
+        .unwrap_or_else(crate::resume::timestamp);
+    let checks = input.ok_or_else(|| Error::invalid("missing visual checks"))?;
+    let array = checks
+        .as_array()
+        .ok_or_else(|| Error::invalid("visual checks input must be a JSON array"))?;
+    let (relative, _record) = crate::page_quality::publish_page_quality_record_locked(
+        locked,
+        page,
+        array,
+        reviewer,
+        &reviewed_at,
+    )?;
+    Ok(relative.into())
 }

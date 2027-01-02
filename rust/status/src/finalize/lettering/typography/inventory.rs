@@ -12,12 +12,14 @@ pub(in crate::finalize) fn coverage<'a>(entries: impl Iterator<Item = &'a OsStr>
     for entry in entries {
         let raw = entry
             .to_str()
-            .ok_or_else(|| Error::invalid("font policy entry must be UTF-8"))?;
+            .ok_or_else(|| Error::typography("font policy entry must be UTF-8"))?;
         let (role, path) = raw
             .split_once('=')
             .map(|(role, path)| (role.trim(), path.trim()))
             .filter(|(role, path)| !role.is_empty() && !path.is_empty())
-            .ok_or_else(|| Error::invalid(format!("font policy entry must be ROLE=PATH: {raw}")))?;
+            .ok_or_else(|| {
+                Error::typography(format!("font policy entry must be ROLE=PATH: {raw}"))
+            })?;
         policy.insert(role, path);
     }
     let mut fonts = serde_json::Map::new();

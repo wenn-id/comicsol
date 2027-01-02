@@ -1,46 +1,30 @@
-# Python
-__pycache__/
-*.pyc
-*.pyo
-.Python
-build/
-dist/
-native/
-.native-dist/
-*.egg-info/
-
-# Virtual environments
-venv/
-.venv/
-env/
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Secrets and private signing material
+# Local credentials
 .env
 .env.*
-*.pem
+!.env.example
 *.key
-*.p12
+*.pem
 *.pfx
-
-# Locally generated comic outputs (not part of the skill package)
-comic-sol-output/
-
-# Coverage reports from the local quality baseline
-.coverage
-coverage.json
-coverage.xml
-coverage-html/
-
-# Isolated development worktrees
+*.p12
+# Native build and qualification outputs
+target/
+/candidate/
+/repeat/
+/release-out/
+/release-repeat/
+/sunlight-replay/
+/.blood-tools/
+/workflow/.blood/
+/dist/
+/build/
+*.pdb
+*.obj
+*.o
+.DS_Store
+Thumbs.db
 .worktrees/
-
-# AI session working logs (machine-specific paths, superseded by git history)
-.superpowers/
-
-# Materialized sample compatibility copies
+comic-sol-output/
 /samples/sunlight-courier/panels/raw/*.png
 /samples/sunlight-courier/panels/clean/*.png
+/blood.sha
+/sarif/

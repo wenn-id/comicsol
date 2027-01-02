@@ -1,125 +1,43 @@
-# Support matrix
+# Native Platform Support & Qualification Matrix
 
-This page is the published statement of which platform, install mode,
-architecture, and runtime combinations Comic Sol supports. Comic Sol is a
-provider-neutral, local-first comic production pipeline: the deterministic engine is
-the product, while Agent Skills, CLI, and MCP are adapters. Host support and
-image-generator support are separate claims.
+This matrix records the exact runtime capabilities and qualification status for
+the `native/rust-blood` distribution. Unqualified environments are marked
+explicitly — Linux CI is **never** treated as WSL2 qualification.
 
-## Support tiers
+| Target | Architecture | Text Shaping Backend | Native Raster Stack | CI Qualification Status |
+| --- | --- | --- | --- | --- |
+| Linux (`ubuntu-24.04`) | `x86_64` | **RAQM 0.11.0 + HarfBuzz 15.2.0** (with optional dynamic `libfribidi.so.0`; falls back to `basic` if absent) | FreeType 2.14.3, libjpeg-turbo 3.2.0, Pillow 13.0.0 C routines, prefixed zlib 1.4, system `libz.so.1` | CI coverage, see exact candidate run (tests, clippy, fmt, repeatable packaging, installer smoke, Sunlight Courier two-page replay, benchmark, RustSec, CodeQL, SBOM scan) |
+| macOS (`macos-15`) | `arm64` | `basic` (FreeType kerning & metrics) | FreeType 2.14.3, libjpeg-turbo 3.2.0, Pillow 13.0.0 C routines, zlib-ng 2.3.3, prefixed zlib 1.4 | CI coverage, see exact candidate run (tests, clippy, fmt, repeatable packaging, installer smoke) |
+| Windows (`windows-2025`) | `x86_64` | `basic` (FreeType kerning & metrics) | FreeType 2.14.3, libjpeg-turbo 3.2.0, Pillow 13.0.0 C routines, zlib-ng 2.3.3, prefixed zlib 1.4 | CI coverage, see exact candidate run (tests, clippy, fmt, repeatable packaging, installer smoke) |
+| Linux | arm64 | Same native shaping path as Linux x86_64 | Local candidate packaging | VPS only, no production asset |
+| Linux OCI | amd64 | basic | Native ZIP plus selected Ubuntu runtime libraries | CI smoke, no production release |
+| Windows WSL2 | `x86_64` | Linux binary (`raqm` when `libfribidi.so.0` installed, else `basic`) | Linux binary | **Live WSL2 qualification pending**. A shell test checks the mounted-drive warning. Install, lock, render, upgrade, rollback and uninstall still require a WSL2 host. |
 
-### 1. Full orchestration
+## Backward Compatibility Guarantees
 
-Agent Skills plus filesystem and shell/tool execution.
+- **Project schemas**: Reads schema `1.0` (including pre-schema manifests without
+  `schema_version`) non-mutatingly and schema `1.1` natively. Explicit
+  transactional migration (`comic-sol skill migrate-schema`) upgrades `1.0` ->
+  `1.1`.
+- **Page QA schemas**: Validates and builds schema `2.1` (7 deterministic + 3
+  subjective checks); transactionally migrates unchanged schema `2.0` -> `2.1`
+  (`comic-sol skill page-quality --migrate`).
+- **MCP contract**: Frozen at the exact 18 `comic_*` tools.
+- **Studio integration**: Local `StudioGateway` Rust API and
+  `comic-sol studio --root <abs_data_root>` NDJSON boundary cover all operations
+  required by `wenn-id/comicsol-studio` without widening MCP.
+- **Zero Python runtime dependency**: Verified on every CI run via
+  `git ls-files '*.py' '*.pyc' '*.pyo' '*.whl'` == empty and stripped-`PATH`
+  integration tests.
 
-### 2. Handoff executor
+## WSL2 procedure — NOT TESTED
 
-Filesystem plus a compatible native image tool or configured external adapter;
-consumes prepared generation jobs and returns rasters/receipts.
-
-### 3. Planning only
-
-Chat without required filesystem/tool execution; may help author content but cannot be
-claimed to execute or resume the pipeline.
-
-## Host support
-
-“Agent Skills compatible” is a contract claim, not universal verification. Path-copy
-and installer tests prove placement mechanics, not live host compatibility. Other Agent
-Skills hosts are compatibility targets rather than blanket verified hosts.
-
-| Host | Current claim | Supported placement |
-|---|---|---|
-| Codex | **Experimental** — retained local smoke record; no durable external link, so not verified | User |
-| Claude | **Experimental** — no retained live smoke record | User or project |
-| Antigravity | **Experimental** — retained local smoke record; no durable external link, so not verified | Project |
-| ZCode | **Experimental** — installer-lifecycle record; live execution blocked | User |
-
-No claim above implies that every AI chat product can execute local projects. A host
-must provide the filesystem and tool execution required by its tier.
-
-## Image-generator support
-
-Generator compatibility is assessed independently for each active session from declared
-capability metadata, never from a provider, model, host, or tool name. The route order is:
-a compatible declared native image tool; a compatible declared external adapter/API
-tool; portable handoff; then an actionable `BLOCKED` state preserving editable
-intermediates. Comic Sol stores no provider credentials, and automatic rendering is not
-claimed without retained native-generator or external-adapter evidence.
-
-The release-side gate lives in
-[`docs/releases/v2.0-stable-criteria.md`](releases/v2.0-stable-criteria.md)
-and the qualification workflow that proves each published archive.
-
-Two contracts hold across every mode:
-
-- Source installation supports Linux, macOS, Windows, and WSL2 on Python 3.11+.
-- Intel macOS is source-install-only; it has no native archive.
-
-The native archive matrix is Linux x86_64, macOS arm64, and Windows x86_64.
-WSL2 uses the Linux x86_64 archive; it has no separate native archive.
-
-## Platform × install mode × architecture × runtime
-
-| Install mode | Linux x86_64 | Linux other arch | macOS arm64 | macOS Intel (x86_64) | Windows x86_64 | Windows arm64 | WSL2 |
-|---|---|---|---|---|---|---|---|
-| Codex Skill / Plugin | ✅ system Python 3.11+ | ✅ system Python 3.11+ | ✅ system Python 3.11+ | ✅ system Python 3.11+ | ✅ system Python 3.11+ | ✅ system Python 3.11+ | ✅ system Python 3.11+ |
-| Source / development | ✅ Python 3.11+ | ✅ Python 3.11+ | ✅ Python 3.11+ | ✅ Python 3.11+ | ✅ Python 3.11+ | ✅ Python 3.11+ | ✅ Python 3.11+ |
-| Installed CLI wheel (`pip`) | ✅ Python 3.11+ | ✅ Python 3.11+ | ✅ Python 3.11+ | ✅ Python 3.11+ | ✅ Python 3.11+ | ✅ Python 3.11+ | ✅ Python 3.11+ |
-| Native portable archive | ✅ bundled Python 3.11 | ❌ no archive | ✅ bundled Python 3.11 | ❌ source only | ✅ bundled Python 3.11 | ❌ no archive | ✅ uses the Linux x86_64 archive |
-| MCP server (`mcp` extra) | ✅ Python 3.11+ and MCP SDK | ✅ Python 3.11+ and MCP SDK | ✅ Python 3.11+ and MCP SDK | ✅ Python 3.11+ and MCP SDK | ✅ Python 3.11+ and MCP SDK | ✅ Python 3.11+ and MCP SDK | ✅ Python 3.11+ and MCP SDK |
-| OCI image | ✅ bundled runtime, `linux/amd64` | ❌ not built | ❌ not built | ❌ not built | ❌ not built | ❌ not built | run the Linux image from WSL2 Docker if available |
-| Comic Sol Studio (Web) | ✅ Python 3.11+ | ✅ Python 3.11+ | ✅ Python 3.11+ | ✅ Python 3.11+ | ✅ Python 3.11+ | ✅ Python 3.11+ | ✅ Python 3.11+ |
-
-Notes on each mode:
-
-- **Codex Skill / Plugin** — platform-independent. The agent session needs no
-  specific OS; the deterministic scripts need one Python 3.11+ launcher and
-  `Pillow==13.0.0` (installed from the hash-locked `requirements/locks/base-*`
-  files). Image generation is supplied by the agent session, not the OS.
-- **Source / development** — any host that runs Python 3.11+. The offline test
-  suite is provider-neutral and runs on all four platforms.
-- **Installed CLI wheel** — the wheel is pure-Python (`py3-none-any`), so any
-  Python 3.11+ interpreter can install it.
-- **Native portable archive** — bundles its own Python 3.11, Pillow, MCP,
-  fonts, templates, the Skill, and references; no system Python is required
-  after extraction. The published `v2.0.0rc4` macOS archive was historically
-  mislabelled `x86_64` while containing arm64 binaries; from `2.0.0rc6` onward
-  the name matches the contents and Apple silicon is the only macOS
-  native-archive target.
-- **MCP server** — the optional `stdio` server is an install extra
-  (`.[mcp]`, MCP SDK pinned in the `requirements/locks/runtime-*` files, which
-  are per-platform but architecture-agnostic). `--root` is always an explicit
-  absolute path; see the trust boundary in
-  [MCP server contract](surfaces.md#mcp-server).
-- **OCI image** — a `linux/amd64` image distributed as the attested release
-  assets `comic-sol-<version>-linux-x86_64.container.tar` and its CycloneDX
-  SBOM `comic-sol-<version>-linux-x86_64.container.sbom.json`, not a registry
-  image. The supported runtime contract is: fixed numeric user `10001:10001`
-  (never root), read-only root filesystem, no network, all Linux capabilities
-  dropped, `no-new-privileges`, an init process, a 64-process limit, and the
-  engine's default seccomp profile (no custom profile; `seccomp=unconfined`
-  is unsupported). The only writable paths are the `/data` volume and a
-  `/tmp` tmpfs. Only Docker Engine-compatible runtimes that provide the
-  default seccomp profile are supported; the image is not published for other
-  architectures and there is no registry image. See
-  [`docs/install.md` → OCI image](install.md#oci-image) for the verification
-  commands and the hardening audit each release runs, and
-  [`docs/install-manual.md` → OCI image](install-manual.md#oci-image) for the
-  manual and advanced installation overview.
-- **Comic Sol Studio (Web)** — a separately installed FastAPI application,
-  pure-Python and platform-independent on Python 3.11+, that installs this engine
-  as the `comic-sol` wheel. It lives in
-  [`wenn-id/comic-sol-studio`](https://github.com/wenn-id/comic-sol-studio), which owns its support, provider, and
-  deployment documentation. The local `stdio` MCP server in this repository is
-  unchanged at exactly `18` tools.
-
-## Runtime extras
-
-| Extra | Needed for | Dependency |
-|---|---|---|
-| none | full deterministic CLI lifecycle | `Pillow==13.0.0` |
-| `mcp` | `comic-sol mcp` stdio server, 18 `comic_*` tools | `mcp==2.4.0` |
-
-The MCP extra changes no deterministic behavior; without it, MCP tests skip
-gracefully and every other command works unchanged.
+Record `wsl.exe --list --verbose` showing version 2. In a disposable x86_64
+distribution with the pinned tools and native dependencies, clone to ext4,
+fetch the archived baseline, and run `bash ci/wsl2-smoke.sh`. Retain output
+and hash the evidence directory's PDF and ZIP. The smoke signature is a
+fixture. Separately verify a real signed candidate, install twice in a fresh
+root with spaces, exercise a corrupt upgrade and rollback, reopen the copied
+project, and uninstall twice. Compare project checksums after each operation.
+Verify the /mnt/c warning with a disposable output directory. Record kernel,
+distro, candidate SHA, failures and reviewer. Do not use Linux CI as evidence.

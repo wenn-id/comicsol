@@ -48,6 +48,10 @@ impl LockedProject {
         Ok(Self { root, _lock: lock })
     }
 
+    pub fn recover_strict(&self) -> Result<()> {
+        crate::recovery::recover_strict(&self.root, &self._lock, true)
+    }
+
     pub fn root(&self) -> &File {
         &self.root
     }
@@ -134,27 +138,44 @@ pub fn same_directory(left: &File, right: &File) -> io::Result<bool> {
 }
 
 #[cfg(windows)]
-pub fn same_directory(left: &File, right: &File) -> io::Result<bool> {
+fn identity(file: &File) -> io::Result<(u32, u32, u32)> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
     };
 
-    fn identity(file: &File) -> io::Result<(u32, u32, u32)> {
-        let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
-        // The handle stays open and Windows fills the structure on success.
-        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let info = unsafe { info.assume_init() };
-        Ok((
-            info.dwVolumeSerialNumber,
-            info.nFileIndexHigh,
-            info.nFileIndexLow,
-        ))
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // The handle stays open and Windows fills the structure on success.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+        return Err(io::Error::last_os_error());
     }
+    let info = unsafe { info.assume_init() };
+    Ok((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
+}
 
+#[cfg(windows)]
+pub fn same_directory(left: &File, right: &File) -> io::Result<bool> {
     Ok(identity(left)? == identity(right)?)
+}
+
+pub fn atomic_write(parent: &File, name: &Path, bytes: &[u8]) -> Result<()> {
+    let stage = StagedDirectory::create(parent, "output")?;
+    let payload = Path::new("payload");
+    let mut stream = open_file(stage.file(), payload, true, true)?;
+    stream.write_all(bytes)?;
+    stream.sync_all()?;
+    drop(stream);
+    cap::rename(stage.file(), payload, parent, name)?;
+    sync_directory(parent)?;
+    Ok(())
+}
+
+pub fn remove_file(parent: &File, name: &Path) -> io::Result<()> {
+    cap::remove_file(parent, name)
 }
 
 pub fn write_external(path: &Path, project: &Path, bytes: &[u8]) -> Result<()> {
@@ -175,15 +196,7 @@ pub fn write_external(path: &Path, project: &Path, bytes: &[u8]) -> Result<()> {
         }
         return Err(Error::invalid("output must be a regular file"));
     }
-    let stage = StagedDirectory::create(&parent, "output")?;
-    let payload = Path::new("payload");
-    let mut stream = open_file(stage.file(), payload, true, true)?;
-    stream.write_all(bytes)?;
-    stream.sync_all()?;
-    drop(stream);
-    cap::rename(stage.file(), payload, &parent, name)?;
-    sync_directory(&parent)?;
-    Ok(())
+    atomic_write(&parent, name, bytes)
 }
 
 pub fn publish_noreplace(
@@ -203,31 +216,77 @@ pub fn publish_noreplace(
     .map_err(Into::into);
     #[cfg(windows)]
     {
-        // On Windows hard links provide an exclusive, anchored publication for files.
-        let _ = metadata(from, name).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-        if let Ok(dir) = open_dir(from, name) {
-            return publish_directory_windows(from, name, to, destination, &dir);
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        let pin = |dir: &File, path: &Path| -> io::Result<(File, PathBuf)> {
+            if path
+                .components()
+                .any(|c| !matches!(c, Component::Normal(_)))
+            {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            let (parent, leaf) = target(dir, path, false)
+                .map_err(|_| io::ErrorKind::PermissionDenied)?
+                .ok_or(io::ErrorKind::NotFound)?;
+            Ok((parent, PathBuf::from(leaf)))
+        };
+        let (from, name) = pin(from, name)?;
+        let (to, destination) = pin(to, destination)?;
+        let src = windows_child_path(&from, &name)?;
+        let dst = windows_child_path(&to, &destination)?;
+        // The pinned parents deny rename. Without REPLACE_EXISTING the move
+        // either publishes the entry exclusively or leaves the source intact.
+        if unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), 0) } == 0 {
+            return Err(io::Error::last_os_error());
         }
-        cap::hard_link(from, name, to, destination)?;
-        cap::remove_file(from, name)
+        Ok(())
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 
 #[cfg(windows)]
-fn publish_directory_windows(
-    from: &File,
-    name: &Path,
-    to: &File,
-    destination: &Path,
-    _dir: &File,
-) -> io::Result<()> {
-    if entry_exists(to, destination)? {
-        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+fn windows_child_path(parent: &File, leaf: &Path) -> io::Result<Vec<u16>> {
+    use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    if leaf.file_name() != Some(leaf.as_os_str()) || invalid_windows_name(&leaf.to_string_lossy()) {
+        return Err(io::ErrorKind::InvalidInput.into());
     }
-    // The platform rename refuses to replace an existing directory.
-    cap::rename(from, name, to, destination)
+    let mut path = vec![0u16; 32768];
+    // The handle and writable buffer remain live for the duration of this call.
+    let n = unsafe {
+        GetFinalPathNameByHandleW(
+            parent.as_raw_handle(),
+            path.as_mut_ptr(),
+            path.len() as u32,
+            0,
+        )
+    } as usize;
+    if n == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if n >= path.len() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    path.truncate(n);
+    if path.last() != Some(&92) {
+        path.push(92);
+    }
+    path.extend(leaf.as_os_str().encode_wide());
+    path.push(0);
+    Ok(path)
+}
+
+// Windows directory traversal handles deny rename. Hold the parent open,
+// release only the leaf and compare volume and file ID after moving it.
+#[cfg(windows)]
+fn reopen_moved(parent: &File, name: &Path, expected: (u32, u32, u32)) -> Result<File> {
+    let moved = open_dir(parent, name)?;
+    if identity(&moved)? != expected {
+        return Err(Error::boundary(
+            "directory identity changed during publication",
+        ));
+    }
+    Ok(moved)
 }
 
 pub struct StagedDirectory<'a> {
@@ -285,18 +344,45 @@ impl<'a> StagedDirectory<'a> {
         self.check_identity(&self.name, self.file())?;
         self.check_identity(destination, &current)?;
         sync_directory(self.file())?;
-        exchange(self.parent, &self.name, destination)?;
-        if let Err(error) = self
-            .check_identity(&self.name, &current)
-            .and_then(|()| verify(&current))
-            .and_then(|()| sync_directory(self.parent).map_err(Into::into))
+        #[cfg(windows)]
+        let (old, new) = (identity(&current)?, identity(self.file())?);
+        #[cfg(windows)]
         {
-            if let Err(rollback) = exchange(self.parent, &self.name, destination) {
-                self.directory = None;
-                return Err(rollback.into());
-            }
-            return Err(error);
+            drop(current);
+            self.directory = None;
         }
+        if let Err(error) = exchange(self.parent, &self.name, destination) {
+            #[cfg(windows)]
+            {
+                self.directory = reopen_moved(self.parent, &self.name, new).ok();
+            }
+            return Err(error.into());
+        }
+        let verified = (|| -> Result<File> {
+            #[cfg(windows)]
+            let current = {
+                reopen_moved(self.parent, destination, new)?;
+                reopen_moved(self.parent, &self.name, old)?
+            };
+            self.check_identity(&self.name, &current)?;
+            verify(&current)?;
+            sync_directory(self.parent)?;
+            Ok(current)
+        })();
+        let current = match verified {
+            Ok(current) => current,
+            Err(error) => {
+                if let Err(rollback) = exchange(self.parent, &self.name, destination) {
+                    self.directory = None;
+                    return Err(rollback.into());
+                }
+                #[cfg(windows)]
+                {
+                    self.directory = reopen_moved(self.parent, &self.name, new).ok();
+                }
+                return Err(error);
+            }
+        };
         self.directory = Some(current);
         Ok(())
     }
@@ -308,11 +394,21 @@ impl<'a> StagedDirectory<'a> {
         verify: impl FnOnce(&File) -> Result<()>,
     ) -> Result<()> {
         self.check_identity(destination, &current)?;
+        #[cfg(windows)]
+        let current = {
+            let pinned = identity(&current)?;
+            drop(current);
+            pinned
+        };
         let retired = Path::new("retired");
         publish_noreplace(self.parent, destination, self.file(), retired)?;
         let confirm = || -> Result<()> {
             let moved = open_dir(self.file(), retired)?;
-            if !same_directory(&moved, &current)? {
+            #[cfg(windows)]
+            let matches = identity(&moved)? == current;
+            #[cfg(not(windows))]
+            let matches = same_directory(&moved, &current)?;
+            if !matches {
                 return Err(Error::boundary("removed directory identity changed"));
             }
             verify(&moved)?;
@@ -340,22 +436,29 @@ impl<'a> StagedDirectory<'a> {
     pub fn publish(mut self, destination: &Path) -> Result<()> {
         sync_directory(self.file())?;
         self.check_identity(&self.name, self.file())?;
-        publish_noreplace(self.parent, &self.name, self.parent, destination)?;
+        #[cfg(windows)]
+        let expected = identity(self.file())?;
+        #[cfg(windows)]
+        {
+            self.directory = None;
+        }
+        let published = publish_noreplace(self.parent, &self.name, self.parent, destination);
+        #[cfg(windows)]
+        if published.is_err() {
+            self.directory = reopen_moved(self.parent, &self.name, expected).ok();
+        } else {
+            reopen_moved(self.parent, destination, expected)?;
+        }
+        published?;
         self.directory = None;
         sync_directory(self.parent)?;
         Ok(())
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn exchange(parent: &File, from: &Path, to: &Path) -> io::Result<()> {
     rustix::fs::renameat_with(parent, from, parent, to, rustix::fs::RenameFlags::EXCHANGE)
-        .map_err(Into::into)
-}
-
-#[cfg(target_os = "macos")]
-pub fn exchange(parent: &File, from: &Path, to: &Path) -> io::Result<()> {
-    rustix::fs::renameat_with(parent, from, parent, to, rustix::fs::RenameFlags::SWAP)
         .map_err(Into::into)
 }
 
@@ -404,6 +507,31 @@ impl Drop for StagedDirectory<'_> {
     }
 }
 
+pub fn invalid_windows_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_lowercase();
+    name.ends_with([' ', '.'])
+        || name.contains([':', '<', '>', '"', '|', '?', '*'])
+        || name.chars().any(|ch| ch < ' ')
+        || matches!(
+            stem.as_str(),
+            "con" | "prn" | "aux" | "nul" | "conin$" | "conout$"
+        )
+        || stem
+            .strip_prefix("com")
+            .or_else(|| stem.strip_prefix("lpt"))
+            .is_some_and(|suffix| {
+                matches!(
+                    suffix,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+}
+
 pub fn relative_path(value: &str) -> Result<PathBuf> {
     let value = value.replace('\\', "/");
     let bytes = value.as_bytes();
@@ -423,29 +551,7 @@ pub fn relative_path(value: &str) -> Result<PathBuf> {
     #[cfg(windows)]
     for component in path.components() {
         let name = component.as_os_str().to_string_lossy();
-        let stem = name
-            .split('.')
-            .next()
-            .unwrap_or_default()
-            .trim_end()
-            .to_ascii_lowercase();
-        if name.ends_with([' ', '.'])
-            || name.contains([':', '<', '>', '"', '|', '?', '*'])
-            || name.chars().any(|ch| ch < ' ')
-            || matches!(
-                stem.as_str(),
-                "con" | "prn" | "aux" | "nul" | "conin$" | "conout$"
-            )
-            || stem
-                .strip_prefix("com")
-                .or_else(|| stem.strip_prefix("lpt"))
-                .is_some_and(|suffix| {
-                    matches!(
-                        suffix,
-                        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                    )
-                })
-        {
+        if invalid_windows_name(&name) {
             return Err(invalid());
         }
     }
@@ -653,4 +759,33 @@ fn try_lock(file: &File, project: bool) -> io::Result<bool> {
 #[cfg(windows)]
 fn lock_offset(project: bool) -> u32 {
     if project { LOCK_BYTE_OFFSET } else { 0 }
+}
+
+pub const MAX_DEPTH: usize = 128;
+pub fn scan_no_symlinks(root: &File, budget: &mut usize, depth: usize) -> Result<()> {
+    if depth > MAX_DEPTH {
+        return Err(Error::limit("the maximum project path depth"));
+    }
+    let names = names_bounded(root, *budget).map_err(|error| {
+        if error.kind() == io::ErrorKind::InvalidData {
+            Error::limit("the project entry count limit")
+        } else {
+            error.into()
+        }
+    })?;
+    *budget -= names.len();
+    for name in names {
+        let leaf = Path::new(&name);
+        let metadata = metadata(root, leaf).map_err(|error| {
+            if error.code() == "CS-SEC-001" {
+                Error::boundary("security-error: project contains a symlink")
+            } else {
+                error
+            }
+        })?;
+        if metadata.is_some_and(|meta| meta.is_dir()) {
+            scan_no_symlinks(&open_dir(root, leaf)?, budget, depth + 1)?;
+        }
+    }
+    Ok(())
 }

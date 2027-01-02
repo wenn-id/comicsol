@@ -1,9 +1,9 @@
 pub(crate) mod character;
 pub(crate) mod handoff;
 mod lettering;
-mod page_quality;
+pub(crate) mod page_quality;
 pub(crate) mod panels;
-mod planning;
+pub(crate) mod planning;
 pub(crate) mod references;
 pub(crate) mod repair;
 pub(crate) mod sfx;

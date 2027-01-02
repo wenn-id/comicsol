@@ -58,8 +58,13 @@ pub fn read_document(dir: &File, name_path: &Path, label: &str) -> Result<(Value
 /// Read a transaction journal under the journal-specific caps, matching
 /// the Python recovery reader.
 pub fn read_journal(dir: &File) -> Result<Value> {
-    read_document_with_limits(dir, Path::new("journal.json"), "journal.json", JOURNAL_LIMITS)
-        .map(|(value, _)| value)
+    read_document_with_limits(
+        dir,
+        Path::new("journal.json"),
+        "journal.json",
+        JOURNAL_LIMITS,
+    )
+    .map(|(value, _)| value)
 }
 
 fn read_document_with_limits(
@@ -95,15 +100,38 @@ pub fn parse_journal_document(text: &str) -> Result<Value> {
 }
 
 fn parse_document_with_limits(text: &str, label: &str, limits: Limits) -> Result<Value> {
+    if text.len() > limits.bytes {
+        return Err(Error::limit(format!(
+            "the file size limit of {} bytes",
+            limits.bytes
+        )));
+    }
     check_structure(text, label, limits.entries)?;
     let value: Value = serde_json::from_str(text)
         .map_err(|error| Error::invalid(json_decode_detail(text, error)))?;
     let mut pending = vec![&value];
     while let Some(value) = pending.pop() {
         match value {
-            Value::Object(fields) => pending.extend(fields.values()),
+            Value::Object(fields) => {
+                if fields
+                    .keys()
+                    .any(|key| key.chars().count() > limits.string_chars)
+                {
+                    return Err(Error::limit(format!(
+                        "the JSON string length limit of {} characters",
+                        limits.string_chars
+                    )));
+                }
+                pending.extend(fields.values());
+            }
             Value::Array(items) => pending.extend(items),
             Value::String(text) if text.chars().count() > limits.string_chars => {
+                return Err(Error::limit(format!(
+                    "the JSON string length limit of {} characters",
+                    limits.string_chars
+                )));
+            }
+            Value::Number(number) if number.to_string().len() > limits.string_chars => {
                 return Err(Error::limit(format!(
                     "the JSON string length limit of {} characters",
                     limits.string_chars
@@ -251,6 +279,67 @@ pub fn supported_version(version: &Value) -> bool {
     )
 }
 
+pub(crate) fn migrate_project_in_memory(manifest: &Value) -> Result<Value> {
+    let mut source = manifest.clone();
+    let Some(object) = source.as_object_mut() else {
+        return Err(Error::invalid("project.json must contain a JSON object"));
+    };
+    let version = object
+        .get("schema_version")
+        .cloned()
+        .unwrap_or_else(|| contract::LEGACY_PROJECT_SCHEMA_VERSION.into());
+    if version == contract::CURRENT_PROJECT_SCHEMA_VERSION {
+        object.insert(
+            "schema_version".into(),
+            contract::CURRENT_PROJECT_SCHEMA_VERSION.into(),
+        );
+        return Ok(source);
+    }
+    if version != contract::LEGACY_PROJECT_SCHEMA_VERSION {
+        return Err(unsupported_version(&version));
+    }
+    if object.contains_key("handoff") {
+        return Err(Error::invalid(
+            "project schema 1.0 must not contain a handoff object",
+        ));
+    }
+    object.insert(
+        "handoff".into(),
+        serde_json::json!({
+            "contract_version": "1.0",
+            "locked_scope_sha256": null,
+            "manifest_path": null,
+        }),
+    );
+    object.insert(
+        "schema_version".into(),
+        contract::CURRENT_PROJECT_SCHEMA_VERSION.into(),
+    );
+    crate::validation::bound_manifest(&source)?;
+    Ok(source)
+}
+
+pub(crate) fn migrate_project_locked(
+    locked: &crate::project_fs::LockedProject,
+) -> Result<(Value, bool)> {
+    let current = read_project(locked.root(), false)?;
+    if current.get("schema_version").and_then(Value::as_str)
+        == Some(contract::CURRENT_PROJECT_SCHEMA_VERSION)
+    {
+        return Ok((current, false));
+    }
+    let migrated = migrate_project_in_memory(&current)?;
+    crate::recovery::publish(
+        locked,
+        "schema-migration",
+        vec![crate::recovery::Change::Replace(
+            "project.json".into(),
+            canonical(&migrated),
+        )],
+    )?;
+    Ok((migrated, true))
+}
+
 fn unsupported_version(version: &Value) -> Error {
     let detail = match version {
         Value::String(version) if version.contains(['/', '\\']) => {
@@ -306,7 +395,8 @@ fn unsupported_version(version: &Value) -> Error {
     Error::invalid(detail)
 }
 
-fn version_parts(version: &str) -> Option<((usize, &str), (usize, &str))> {
+type VersionPart<'a> = (usize, &'a str);
+fn version_parts(version: &str) -> Option<(VersionPart<'_>, VersionPart<'_>)> {
     let (major, minor) = version.split_once('.')?;
     let digits = |part: &str| {
         !part.is_empty()
@@ -445,4 +535,39 @@ pub fn canonical(value: &Value) -> Vec<u8> {
 pub fn write(value: &Value, mut writer: impl Write) -> io::Result<()> {
     value.serialize(&mut Serializer::with_formatter(&mut writer, StatusJson))?;
     writer.write_all(if cfg!(windows) { b"\r\n" } else { b"\n" })
+}
+
+#[test]
+fn document_boundaries_include_unicode_keys_and_nested_containers() {
+    let check = |input: String, allowed: bool| {
+        let result = parse_document(&input, "boundary");
+        if allowed {
+            assert!(result.is_ok());
+        } else {
+            assert_eq!(result.unwrap_err().code(), "CS-SEC-002");
+        }
+    };
+    for extra in [0, 1] {
+        let text = "語".repeat(MAX_STRING_CHARS + extra);
+        check(format!(r#"{{"{text}":null}}"#), extra == 0);
+        check(format!(r#""{text}""#), extra == 0);
+        check(
+            format!("[{}0]", "0,".repeat(MAX_ENTRIES - 1 + extra)),
+            extra == 0,
+        );
+        check(
+            format!(
+                "{}0{}",
+                "[".repeat(MAX_DEPTH + extra),
+                "]".repeat(MAX_DEPTH + extra)
+            ),
+            extra == 0,
+        );
+        check(
+            format!("0{}", " ".repeat(MAX_BYTES - 1 + extra)),
+            extra == 0,
+        );
+    }
+    check("[".repeat(10_000), false);
+    check(r#"{"escaped":"\"[[[[[]]]]]"}"#.into(), true);
 }

@@ -322,3 +322,51 @@ fn quote(text: &str) -> String {
         format!("'{}'", text.replace('\'', "'\"'\"'"))
     }
 }
+
+#[test]
+fn workflow_matches_portable_contract() {
+    let expected = [
+        (
+            "planning",
+            "INIT",
+            "SCRIPTED",
+            false,
+            "story_plan,character_bible",
+        ),
+        (
+            "storyboard",
+            "SCRIPTED",
+            "STORYBOARDED",
+            false,
+            "storyboard",
+        ),
+        ("generation", "REFERENCES_READY", "QA_READY", false, ""),
+        ("lettering", "QA_READY", "LETTERED", true, ""),
+        (
+            "composition",
+            "LETTERED",
+            "COMPOSED",
+            true,
+            "composition_cache",
+        ),
+        (
+            "export",
+            "COMPOSED",
+            "EXPORTED",
+            true,
+            "qa_report,pdf,pdf_verification",
+        ),
+    ];
+    assert_eq!(STAGES.len(), expected.len());
+    for (stage, (name, from, to, local, artifacts)) in STAGES.iter().zip(expected) {
+        assert_eq!((stage.name, stage.rewind, stage.complete), (name, from, to));
+        assert_eq!(stage.artifacts.join(","), artifacts);
+        let next = next_action(Path::new("test project"), Some(stage));
+        if local {
+            assert!(next["command"].as_str().unwrap().contains(" finalize "));
+        } else {
+            assert_eq!(next["agent_required"], name);
+        }
+    }
+    assert!(next_action(Path::new("."), None).is_null());
+}

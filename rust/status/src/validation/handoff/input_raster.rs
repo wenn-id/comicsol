@@ -106,7 +106,7 @@ pub(super) fn sanitize(bytes: &[u8], job: &Value) -> Result<Vec<u8>> {
         _ => {}
     }
     let palette = (frame.color_type == ColorType::Indexed)
-        .then(|| palette.as_deref())
+        .then_some(palette.as_deref())
         .flatten();
     let encoded = encode_png(
         &pixels,

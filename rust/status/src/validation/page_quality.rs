@@ -33,27 +33,9 @@ const BINDINGS: &[&str] = &[
     "storyboard_path",
     "storyboard_sha256",
 ];
-const CHECKS: &[&str] = &[
-    "clipped-text",
-    "text-overlap",
-    "face-action-obstruction",
-    "bubble-tail-direction",
-    "reading-order",
-    "accidental-text-watermark",
-    "layout-border-integrity",
-    "balloon-subject-obstruction",
-    "bubble-tail-geometry",
-    "balloon-crowding",
-];
-const DETERMINISTIC: &[&str] = &[
-    "clipped-text",
-    "text-overlap",
-    "reading-order",
-    "layout-border-integrity",
-    "balloon-subject-obstruction",
-    "bubble-tail-geometry",
-    "balloon-crowding",
-];
+use crate::page_quality::{
+    DETERMINISTIC_PAGE_CHECK_IDS as DETERMINISTIC, PAGE_CHECK_IDS as CHECKS,
+};
 const PANEL_BINDINGS: &[(&str, &str, &str)] = &[
     ("lettering_sha256s", "lettering.json", "lettering"),
     (
@@ -467,7 +449,7 @@ fn current_bindings(
     Some((current, panels, lettering))
 }
 
-fn tail_evidence(
+pub(crate) fn tail_evidence(
     checks: &[Value],
     panels: &[Value],
     lettering: &BTreeMap<String, Value>,
@@ -551,7 +533,7 @@ fn tail_evidence(
     Ok(())
 }
 
-fn equal(left: &Value, right: &Value) -> bool {
+pub(crate) fn equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Number(a), Value::Number(b)) if a.is_f64() || b.is_f64() => {
             a.as_f64() == b.as_f64()

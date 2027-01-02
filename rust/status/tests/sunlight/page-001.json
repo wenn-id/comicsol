@@ -1,0 +1,148 @@
+{
+  "bindings": {
+    "composition_cache_path": "cache/composition.json",
+    "composition_cache_sha256": "8b89933e0b7c301e16a9b5ec36c455f852086fae251fc0b17a3aa29244872572",
+    "layout_name": "two-horizontal",
+    "layout_version": "1",
+    "lettering_sha256s": [
+      "p01-01:f317ea1390eb5e7048b3cbe368511d9e01021e14ef6dc51981d109b9d927ee9c",
+      "p01-02:26186a33babd359ec8fc1ea8acdff2f19cd132df00cc91e1064f4c6067a2df8c"
+    ],
+    "normalization_sha256s": [
+      "p01-01:ed519c383b98f502a80ffda125f2d4d537323ecf16038239835b273f93e375dc",
+      "p01-02:e1b7bb815dab6d06aa0cf8a2ba115f7f1439def771fe57474398b65ab14eb082"
+    ],
+    "page_height": 2400,
+    "page_path": "pages/page-001.png",
+    "page_sha256": "9f396521bc125f5ac004f437be8f2b32420475a56b4b01560c3d109e4f77e6fa",
+    "page_width": 1600,
+    "storyboard_path": "plan/storyboard.json",
+    "storyboard_sha256": "e6facb3c4414533eda08774f5c9129291fb7ee2adedaf22ee3c0b2e5cdc8737d"
+  },
+  "checks": [
+    {
+      "evidence": "All lettering boxes remain inside their source panel bounds.",
+      "id": "clipped-text",
+      "method": "deterministic-geometry-v1",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "comic-sol",
+      "severity": "error"
+    },
+    {
+      "evidence": "No lettering boxes overlap, and dialogue tails avoid other dialogue balloons and tails.",
+      "id": "text-overlap",
+      "method": "deterministic-geometry-v1",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "comic-sol",
+      "severity": "error"
+    },
+    {
+      "evidence": "The upper caption touches the hair and scarf edge but leaves the eyes, mouth, raised hand and lamp visible. The lower panel crops the eyes at the art boundary. The balloon leaves the vial and case visible.",
+      "id": "face-action-obstruction",
+      "method": "agent-review",
+      "regions": [
+        {
+          "scope": "page"
+        }
+      ],
+      "result": "pass",
+      "reviewer": "Codex",
+      "severity": "error"
+    },
+    {
+      "evidence": "The lower balloon points left toward the only visible speaker, ending on the jacket sleeve.",
+      "id": "bubble-tail-direction",
+      "method": "agent-review",
+      "regions": [
+        {
+          "panel_id": "p01-02",
+          "result": "pass",
+          "speaker": "mira",
+          "speaker_anchor": [
+            0.3,
+            0.2
+          ],
+          "text_id": "p01-02-t01",
+          "tip": [
+            547.8944,
+            139.0697
+          ],
+          "voice_source": "human"
+        }
+      ],
+      "result": "pass",
+      "reviewer": "Codex",
+      "severity": "error"
+    },
+    {
+      "evidence": "Every panel uses a contiguous one-based lettering reading order.",
+      "id": "reading-order",
+      "method": "deterministic-geometry-v1",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "comic-sol",
+      "severity": "error"
+    },
+    {
+      "evidence": "The two authored lines are legible. No watermark or additional words visible on the bridge or in the tunnel.",
+      "id": "accidental-text-watermark",
+      "method": "agent-review",
+      "regions": [
+        {
+          "scope": "page"
+        }
+      ],
+      "result": "pass",
+      "reviewer": "Codex",
+      "severity": "error"
+    },
+    {
+      "evidence": "Storyboard rectangles are contained, non-overlapping, and match the declared layout.",
+      "id": "layout-border-integrity",
+      "method": "deterministic-geometry-v1",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "comic-sol",
+      "severity": "error"
+    },
+    {
+      "evidence": "Every balloon clears the protected speaker anchors authored in its panel.",
+      "id": "balloon-subject-obstruction",
+      "method": "deterministic-geometry-v1",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "comic-sol",
+      "severity": "error"
+    },
+    {
+      "evidence": "Every dialogue tail attaches to its balloon and points at its authored speaker anchor inside the panel.",
+      "id": "bubble-tail-geometry",
+      "method": "deterministic-geometry-v1",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "comic-sol",
+      "severity": "error"
+    },
+    {
+      "evidence": "Every panel keeps balloon coverage and balloon separation inside the comfortable reading budget.",
+      "id": "balloon-crowding",
+      "method": "deterministic-geometry-v1",
+      "regions": [],
+      "result": "pass",
+      "reviewer": "comic-sol",
+      "severity": "info"
+    }
+  ],
+  "decision": "accept",
+  "kind": "page-qa",
+  "review": {
+    "method": "deterministic-plus-bounded-visual-review",
+    "reviewed_at": "2026-12-30T04:24:47Z",
+    "reviewer": "Codex"
+  },
+  "schema_version": "2.1",
+  "subject_id": "page-001",
+  "unresolved_warnings": []
+}

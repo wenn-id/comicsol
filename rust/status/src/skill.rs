@@ -499,7 +499,7 @@ fn aggregate(hashes: &Hashes) -> String {
     for (path, hash) in hashes {
         digest.update(path.as_bytes());
         digest.update(b"\0");
-        for bytes in hash.as_bytes().chunks_exact(2) {
+        for bytes in hash.as_bytes().as_chunks::<2>().0 {
             let value = u8::from_str_radix(std::str::from_utf8(bytes).expect("digest digits"), 16)
                 .expect("hex byte");
             digest.update([value]);

@@ -121,7 +121,7 @@ metadata declares compatible text-to-image and local-raster behavior; the
 
 If you also want the Comic Sol deterministic pipeline over MCP, register the
 `comic_*` server separately (see
-[`docs/surfaces.md` → MCP server](https://github.com/wenn-id/comicsol/blob/main/docs/surfaces.md#mcp-server)).
+[`docs/surfaces.md` → MCP server](https://github.com/wenn-id/comicsol/blob/62fbec6d242e6aca2f2fab8a74450ad79a38e8c0/docs/surfaces.md#mcp-server)).
 
 ## Example route summary
 
@@ -143,10 +143,11 @@ availability and features through declared tool metadata.
 ## ComfyUI local reference executor (experimental)
 
 This route is available only from a Comic Sol repository checkout; it is not a bundled
-host engine. Comic Sol includes the agent-managed ComfyUI adapter as a reference
+host engine. Comic Sol includes the agent-managed ComfyUI adapter on `main` as a reference
 implementation of the existing `external-tool` handoff contract. It remains outside
-`scripts/`, `comic_sol_product/`, the deterministic wheel, and the MCP surface. For a
-prepared generation job, use the launch instructions in the [integration README](https://github.com/wenn-id/comicsol/blob/main/integrations/comfyui-local/README.md).
+the native Rust + Blood engine (`rust/`, `workflow/`), the native binary archive, and
+the 18-tool MCP surface. For a prepared generation job, use the launch instructions in
+the [archived integration README](https://github.com/wenn-id/comicsol/blob/62fbec6d242e6aca2f2fab8a74450ad79a38e8c0/integrations/comfyui-local/README.md).
 
 Before invoking it, run `handoff inspect` as `comic-sol handoff inspect PROJECT`, select
 only a reported job whose effective `status` is `ready`, and pass `PROJECT/<jobs[].path>`
@@ -175,7 +176,7 @@ then submits it through normal handoff result intake as `executor_kind=external-
 `executor_id=comfyui-local`; raster validation, retry accounting, receipts, retention,
 visual QA, and promotion remain authoritative.
 
-See the [integration README](https://github.com/wenn-id/comicsol/blob/main/integrations/comfyui-local/README.md) for the profile,
+See the [archived integration README](https://github.com/wenn-id/comicsol/blob/62fbec6d242e6aca2f2fab8a74450ad79a38e8c0/integrations/comfyui-local/README.md) for the profile,
 command, threat boundary, and troubleshooting details. This route is
 **reference/experimental**, not verified: fake-loopback tests prove mechanics only. It must
 not be described as verified until issue #244 records the required manual local ComfyUI

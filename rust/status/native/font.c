@@ -140,6 +140,9 @@ int cs_font_bitmap(Font *font, unsigned index, unsigned stroke, GlyphBitmap *out
     }
     FT_GlyphSlot slot = font->face->glyph;
     if (stroke) {
+        if (stroke > (unsigned long)(LONG_MAX / 64)) {
+            return 0;
+        }
         FT_Stroker stroker;
         if (FT_Stroker_New(font->library, &stroker)) {
             return 0;
@@ -172,9 +175,17 @@ int cs_font_bitmap(Font *font, unsigned index, unsigned stroke, GlyphBitmap *out
     }
     out->width = bitmap.width;
     out->height = bitmap.rows;
-    size_t len = (size_t)bitmap.width * bitmap.rows;
+    if (bitmap.width > 16384u || bitmap.rows > 16384u) {
+        if (glyph) {
+            FT_Done_Glyph(glyph);
+        }
+        return 0;
+    }
+    size_t len = (size_t)bitmap.width * (size_t)bitmap.rows;
     unsigned char *bytes = NULL;
-    if (!len || (bitmap.pixel_mode == FT_PIXEL_MODE_GRAY && bitmap.pitch >= (int)bitmap.width)) {
+    if (!len || (bitmap.pixel_mode == FT_PIXEL_MODE_GRAY
+                 && bitmap.pitch >= 0
+                 && (size_t)bitmap.pitch >= (size_t)bitmap.width)) {
         bytes = malloc(len ? len : 1);
     }
     if (bytes && len) {

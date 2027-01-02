@@ -10,7 +10,15 @@ use crate::error::{Error, Result};
 use super::native;
 
 pub(crate) const MAX_PIXELS: u64 = 1600 * 2400 * 16;
+pub(crate) const MAX_DIMENSION: u32 = 32_768;
 const PRECISION: i64 = 1 << 22;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RasterError {
+    Unreadable,
+    UnsupportedFormat,
+    PixelLimitExceeded,
+}
 
 pub(super) fn decode(bytes: &[u8]) -> Option<(DynamicImage, ImageFormat)> {
     let (image, format, _, _) = raster(bytes, false)?;
@@ -25,41 +33,57 @@ pub(super) fn lettering_source(bytes: &[u8]) -> Option<(RgbImage, (u32, u32))> {
 type Decoded = (DynamicImage, ImageFormat, (u32, u32), u8);
 
 pub(crate) fn raster(bytes: &[u8], orient: bool) -> Option<Decoded> {
-    decode_raster(bytes, orient, false)
+    decode_raster_checked(bytes, orient, false).ok()
 }
 
-pub(crate) fn normalization_source(bytes: &[u8]) -> Option<Decoded> {
-    decode_raster(bytes, true, true)
+pub(crate) fn normalization_source(bytes: &[u8]) -> std::result::Result<Decoded, RasterError> {
+    decode_raster_checked(bytes, true, true)
 }
 
-fn decode_raster(bytes: &[u8], orient: bool, native_jpeg: bool) -> Option<Decoded> {
-    let format = image::guess_format(bytes).ok()?;
+fn decode_raster_checked(
+    bytes: &[u8],
+    orient: bool,
+    native_jpeg: bool,
+) -> std::result::Result<Decoded, RasterError> {
+    let format = image::guess_format(bytes).map_err(|_| RasterError::Unreadable)?;
     if !matches!(
         format,
         ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP
     ) {
-        return None;
+        return Err(RasterError::UnsupportedFormat);
     }
+    let decode_error = |error| match error {
+        image::ImageError::Limits(_) => RasterError::PixelLimitExceeded,
+        _ => RasterError::Unreadable,
+    };
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_PIXELS as u32);
     limits.max_image_height = Some(MAX_PIXELS as u32);
     reader.limits(limits);
-    let mut decoder = reader.into_decoder().ok()?;
+    let mut decoder = reader.into_decoder().map_err(decode_error)?;
     let (width, height) = decoder.dimensions();
-    if u64::from(width) * u64::from(height) > MAX_PIXELS {
-        return None;
+    if width == 0 || height == 0 {
+        return Err(RasterError::Unreadable);
+    }
+    if width > MAX_DIMENSION
+        || height > MAX_DIMENSION
+        || u64::from(width) * u64::from(height) > MAX_PIXELS
+    {
+        return Err(RasterError::PixelLimitExceeded);
     }
     let orientation = orient.then(|| decoder.orientation().ok()).flatten();
     let mut image = if format == ImageFormat::Jpeg && native_jpeg {
-        DynamicImage::ImageRgb8(native::decode_jpeg(bytes, width, height)?)
+        DynamicImage::ImageRgb8(
+            native::decode_jpeg(bytes, width, height).ok_or(RasterError::Unreadable)?,
+        )
     } else {
-        DynamicImage::from_decoder(decoder).ok()?
+        DynamicImage::from_decoder(decoder).map_err(decode_error)?
     };
     if let Some(orientation) = orientation {
         image.apply_orientation(orientation);
     }
-    Some((
+    Ok((
         image,
         format,
         (width, height),
@@ -222,6 +246,9 @@ pub(crate) fn resize<P: Pixel<Subpixel = u8> + 'static>(
     height: u32,
     [left, top, right, bottom]: [f32; 4],
 ) -> ImageBuffer<P, Vec<u8>> {
+    if image.width() == 0 || image.height() == 0 || width == 0 || height == 0 {
+        return ImageBuffer::new(width, height);
+    }
     let vertical = weights(image.height(), top, bottom, height);
     let begin = vertical.first().map_or(0, |row| row.first);
     let end = vertical
@@ -254,6 +281,9 @@ pub(crate) fn resize<P: Pixel<Subpixel = u8> + 'static>(
 }
 
 pub(super) fn fit(image: &RgbImage, width: u32, height: u32) -> RgbImage {
+    if image.width() == 0 || image.height() == 0 || width == 0 || height == 0 {
+        return RgbImage::new(width, height);
+    }
     let (w, h) = (f64::from(image.width()), f64::from(image.height()));
     let ratio = f64::from(width) / f64::from(height);
     let (cw, ch) = if w / h == ratio {

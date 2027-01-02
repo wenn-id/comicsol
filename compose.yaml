@@ -1,11 +1,12 @@
 services:
   comic-sol:
     build: .
-    image: comic-sol:2.0.0rc6
+    image: comic-sol:local-native
     # Fixed numeric identity of the image's comic-sol account.
     user: "10001:10001"
     # docker-init reaps zombies without any added capability.
     init: true
+    stdin_open: true
     read_only: true
     command: ["mcp", "--root", "/data"]
     volumes:

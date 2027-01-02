@@ -112,10 +112,11 @@ fn compose(
                     break;
                 }
             }
-            let source =
-                source.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+            let source = source.ok_or_else(|| {
+                Error::image(format!("missing required lettered panel image: {panel_id}"))
+            })?;
             let (source_image, _) = raster::decode(&source).ok_or_else(|| {
-                Error::invalid(format!("panel {panel_id} is not a readable image"))
+                Error::image(format!("panel is not a readable image: {panel_id}"))
             })?;
             let fit = raster::fit(&source_image.into_rgb8(), w, h);
             for (dx, dy, pixel) in fit.enumerate_pixels() {

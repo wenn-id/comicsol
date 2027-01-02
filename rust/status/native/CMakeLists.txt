@@ -29,7 +29,7 @@ function(codec name url hash archive)
 endfunction()
 
 codec(jpeg "${JPEG_URL}" "${JPEG_SHA}" "${JPEG_ARCHIVE}"
-    -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_JPEG8=ON -DWITH_SIMD=OFF
+    -DWITH_CRT_DLL=ON -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_JPEG8=ON -DWITH_SIMD=OFF
     -DWITH_TOOLS=OFF -DWITH_TESTS=OFF -DWITH_TURBOJPEG=OFF
 )
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -86,7 +86,10 @@ foreach(source adler32 crc32 deflate trees zutil)
     list(APPEND archive_zlib_sources "${archive_zlib}/${source}.c")
 endforeach()
 set_source_files_properties(${archive_zlib_sources} PROPERTIES GENERATED TRUE)
-set_source_files_properties(${archive_zlib_sources} archive_zip.c PROPERTIES COMPILE_DEFINITIONS Z_PREFIX)
+# Z_PREFIX leaves z_errmsg global in 1.4. Keep it separate from the
+# raster backend's static zlib-ng on Windows and macOS.
+set_source_files_properties(${archive_zlib_sources} archive_zip.c PROPERTIES
+    COMPILE_DEFINITIONS "Z_PREFIX;z_errmsg=cs_archive_z_errmsg")
 set_source_files_properties(archive_zip.c PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_BINARY_DIR}")
 target_sources(comic_sol_raster PRIVATE archive_zip.c ${archive_zlib_sources})
 add_dependencies(comic_sol_raster archive_zlib_source)
@@ -105,6 +108,7 @@ target_include_directories(comic_sol_raster PRIVATE
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     codec(harfbuzz "${HARFBUZZ_URL}" "${HARFBUZZ_SHA}" "${HARFBUZZ_ARCHIVE}"
+        -DCMAKE_DISABLE_FIND_PACKAGE_Python3=ON
         -DBUILD_SHARED_LIBS=OFF -DHB_HAVE_FREETYPE=ON
         -DHB_BUILD_SUBSET=OFF -DHB_BUILD_RASTER=OFF -DHB_BUILD_VECTOR=OFF -DHB_BUILD_GPU=OFF
         "-DCMAKE_PREFIX_PATH=${CMAKE_BINARY_DIR}/codecs"

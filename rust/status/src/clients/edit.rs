@@ -312,10 +312,8 @@ fn edit_toml(text: &str, entry: Option<&Value>) -> Result<Option<String>, String
     };
     let (old, old_servers, _) = filtered(before);
     let (new_fields, new_servers, owned) = filtered(after);
-    let expected = entry.map(|entry| {
-        let value = toml::Value::try_from(entry).expect("representable integration entry");
-        value
-    });
+    let expected =
+        entry.map(|entry| toml::Value::try_from(entry).expect("representable integration entry"));
     if old != new_fields || old_servers != new_servers || owned != expected {
         return Err("Codex config edit would change settings outside mcp_servers.comic-sol".into());
     }
